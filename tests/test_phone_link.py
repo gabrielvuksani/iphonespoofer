@@ -6,6 +6,7 @@ import types
 
 import pytest
 from pymobiledevice3.dtx import DTXConnection, DTXService, dtx_on_invoke
+from pymobiledevice3.services.dvt.instruments.device_info import DeviceInfoService
 from pymobiledevice3.services.dvt.instruments.dvt_provider import DvtProvider
 from pymobiledevice3.services.dvt.instruments.location_simulation import LocationSimulationService
 
@@ -75,6 +76,23 @@ def test_a_reset_the_phone_got_works(link, bridge, clock):
         service.set_location(1, 2)
         service.clear_location()
         assert link.heard[-1] == "clear" and service.get_current() is None
+    service.detach()
+
+
+def test_a_phone_that_refuses_the_question_did_get_the_clear(link, bridge, clock):
+    """The question is only there for its answer, and no is an answer too."""
+    class Refuses(DTXService):
+        IDENTIFIER = DeviceInfoService.IDENTIFIER
+
+        def __init__(self, ctx):
+            raise RuntimeError("not here")
+
+    link.phone.register_service(Refuses)
+    service = LocationService(clock)
+    service.attach(link.simulator, bridge, "mine")
+    service.set_location(1, 2)
+    service.clear_location()
+    assert link.heard[-1] == "clear" and service.get_current() is None
     service.detach()
 
 

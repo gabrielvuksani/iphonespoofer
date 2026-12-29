@@ -2,10 +2,12 @@
 
 import asyncio
 import concurrent.futures
+import contextlib
 import threading
 import time
 
 import requests as http_requests
+from pymobiledevice3.dtx import DTXNsError
 from pymobiledevice3.remote.remote_service_discovery import RemoteServiceDiscoveryService
 from pymobiledevice3.services.dvt.instruments.device_info import DeviceInfoService
 from pymobiledevice3.services.dvt.instruments.dvt_provider import DvtProvider
@@ -54,7 +56,8 @@ class Simulator(LocationSimulation):
         """The library asks for no answer here, so over a dead link it would look done. The phone does answer when
         asked to open a channel, and it gets everything on this connection in order. So its answer means it got the clear."""
         await super().clear()
-        await self.dtx.open_channel(DeviceInfoService)
+        with contextlib.suppress(DTXNsError):  # no is an answer too
+            await self.dtx.open_channel(DeviceInfoService)
 
 
 class DeviceManager:
