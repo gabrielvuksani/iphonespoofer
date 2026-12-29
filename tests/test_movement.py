@@ -598,6 +598,17 @@ def test_a_phone_that_only_missed_a_command_is_left_connected(service, phone):
     assert not service.silent
 
 
+def test_a_phone_that_answers_again_is_not_silent_any_more(service, phone, clock):
+    """Connecting again would only end what someone has just started."""
+    service.start_route(STREET, 5)
+    phone.broken = True
+    clock.run(service, 10)
+    assert service.silent
+    phone.broken = False
+    service.set_location(*HOME)
+    assert not service.silent
+
+
 def test_a_missed_command_counts_when_nothing_else_would_notice(service, phone, bridge):
     """Nothing is held before the first place, or after a Reset, so nobody would ever ask the phone again."""
     phone.broken = True

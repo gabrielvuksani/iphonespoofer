@@ -1067,9 +1067,10 @@ async function steer() {
             refresh();
         }
     } catch (e) {
-        // It may have arrived all the same. Whoever still holds on starts again with the next press, not in a loop.
+        // It may have arrived all the same. It is not tried again in a loop, so whoever still holds on has to press again.
         post("/api/joystick/stop", { press: press.id }).catch(() => {});
         press = sentDirection = null;
+        letGo();
         if (!e.skipped) toast(e.message, "error");
     } finally {
         steering = false;
