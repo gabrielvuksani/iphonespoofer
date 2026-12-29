@@ -572,7 +572,8 @@ function placeInPair(text) {
     return { lat: ns === "S" ? -lat : +lat, lon: ew === "W" ? -lon : +lon };
 }
 
-/** The pin, or a field that holds a pair. The middle of the map only counts in a link that is just a view. */
+/** What kind of link it is comes first, then what is in it. Directions are no place, and a search is one only when it is for
+    coordinates, whatever map either of them opens. The middle of the map only counts in a link that is just a view. */
 function placeInLink(link) {
     let url, path;
     try {
@@ -580,18 +581,20 @@ function placeInLink(link) {
         path = decodeURIComponent(url.pathname.replaceAll("+", " "));
     } catch (e) { return null; }
     const has = names => names.some(name => url.searchParams.has(name)), apple = url.hostname === "maps.apple.com";
-    if (!apple && !/^maps\.google\.[a-z.]+$/.test(url.hostname) && !(/^(www\.)?google\.[a-z.]+$/.test(url.hostname) && /^\/maps(\/|$)/.test(path))) return null;
+    const google = url.hostname.match(/^(www\.|maps\.)?google\.(com|cat|[a-z]{2}|com?\.[a-z]{2})$/); // and not google.com.example.com
+    if (!apple && !(google && (google[1] === "maps." || /^\/maps(\/|$)/.test(path)))) return null;
     if (/\/dir(ections)?(\/|$)/.test(path) || has(["saddr", "daddr", "origin", "destination", "waypoints", "dirflg"])) return null;
     // Without a comma it can be a name, such as 7 11. A label can follow in brackets.
     const pair = text => text?.startsWith("loc:") ? placeInPair(text.slice(4)) : text?.includes(",") ? placeInPair(text.replace(/\s*\([^()]*\)$/, "")) : null;
     const field = name => pair(url.searchParams.get(name));
 
-    const pin = [...path.matchAll(/!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)/g)].at(-1), [, kind, name] = path.match(/\/(place|search)(?:\/([^/]*))?/) ?? [];
+    const [, kind, name] = path.match(/\/(place|search)(?:\/([^/]*)|$)/) ?? [], exact = pair(name) || field("q") || field("query");
+    if (kind === "search" || has(["near", "sll"])) return exact;
+    const pin = [...path.matchAll(/!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)/g)].at(-1);
     if (pin) return { lat: +pin[1], lon: +pin[2] };
-    const exact = pair(name) || field("coordinate") || field("q") || field("query");
-    if (exact) return exact;
+    if (exact || field("coordinate")) return exact || field("coordinate");
     if (apple && field("ll")) return field("ll"); // Apple writes the place itself into it
-    if (kind || has(["q", "query", "address", "near", "cid", "ftid"])) return null;
+    if (kind || has(["q", "query", "address", "cid", "ftid"])) return null;
     return field("ll") || field("center") || pair(path.match(/^(?:\/maps)?(?:\/u\/\d+)?\/@([^,/]+,[^,/]+)(?:[,/]|$)/)?.[1]);
 }
 
