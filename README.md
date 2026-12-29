@@ -49,6 +49,8 @@ The app is not registered with Apple or Microsoft, so your computer stops it onc
 
 On the map the dot is your iPhone and the pin is the marker, the place you are choosing. The marker stays where you put it while the phone moves.
 
+A phone that you just connected shows "No place set". The app cannot see whether an older place is still on it, so press **Reset** if you are not sure. After a Reset it says "Real location".
+
 If you unplug without Reset, the place can stay. Over Wi-Fi the app stays connected and keeps it. When the connection ends too, the real location comes back by itself from iOS 18. On iOS 17 it can take until the phone restarts.
 
 You can also:
@@ -62,15 +64,15 @@ You can also:
 
 Press `?` in the app for all the shortcuts, and `G` for what is good to know.
 
-**Links:** the long address from your browser works, with the place open in Google Maps. A short link, such as `maps.app.goo.gl/...`, does not hold the place. Open it in your browser first, then copy the address from there.
+**Links:** the long address from your browser works, with the place open in Google Maps. A short link, such as `maps.app.goo.gl/...`, a search or an address does not say exactly where the place is. Open it in your browser, click the place, then copy the address from there.
 
-**Schedules:** a schedule moves the iPhone that was connected when you made it. Made without one, it moves whichever iPhone is in use. The app has to be open. If the computer was asleep at that time, the app says the schedule was missed and does not run it late.
+**Schedules:** a schedule moves the iPhone that its form shows. Made without one, it moves whichever iPhone is in use. The app has to be open. If the computer was asleep at that time, the app says the schedule was missed and does not run it late.
 
 ## If something goes wrong
 
 - **No device found:** unlock the phone, check Developer Mode, then unplug it and plug it back in. On Windows, check that iTunes is installed.
 - **The real location keeps coming back:** from iOS 18 the phone drops the place you set when the connection ends. Keep it plugged in, or connected over Wi-Fi.
-- **The phone was unplugged for a moment:** the app connects again by itself, once. A phone that was away for less than 10 minutes gets its place back. After that it goes to its real location. The app never picks another phone for you.
+- **The phone was unplugged for a moment, or stopped answering:** the app connects again by itself, once. A route that was running stops, and the app says so. A phone that was away for less than 10 minutes gets its place back. After that it goes to its real location. The app never picks another phone for you.
 - **Port 8080 is already in use:** another app is using it. Close that app and try again.
 
 ## Your data
