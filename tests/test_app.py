@@ -20,7 +20,7 @@ import outside
 import storage
 import tunnel_service
 from conftest import Phone
-from errors import OtherPhone
+from errors import OtherPhone, StorageError
 
 ROOT = Path(__file__).resolve().parent.parent
 OWN = {"Host": "127.0.0.1:8080"}
@@ -55,6 +55,14 @@ def connected(client, phone, bridge, monkeypatch):
     client.shows = "mine"
     yield client
     location.detach()
+
+
+def run_schedules(now):
+    app.run_schedules(storage.schedules.read(), now)
+
+
+def tell_missed_schedules(last, now):
+    app.tell_missed_schedules(storage.schedules.read(), last, now, "the computer was asleep")
 
 
 # ── Only this app ──────────────────────────────────────────────
@@ -198,7 +206,7 @@ def test_a_wrong_place_saved_earlier_never_reaches_the_phone(connected, phone):
     storage.profiles.save({"name": "Old", "lat": 91, "lon": -45})
     assert connected.post("/api/profiles/load", json={"name": "Old"}).status_code == 400
     storage.schedules.save({"id": "1", "name": "Old", "lat": 91, "lon": 0, "time": "08:00", "days": ["mon"]})
-    app.run_schedules(datetime(2026, 12, 28, 8, 0))
+    run_schedules(datetime(2026, 12, 28, 8, 0))
     assert phone.sent == []
     assert "Old" in connected.get("/api/status").json["notices"][-1]["text"]
 
@@ -278,10 +286,10 @@ def test_a_schedule_runs_only_on_its_day_and_ends_a_route(connected, phone):
     connected.post("/api/schedules", json={**AT_8, "phone": None})
     connected.post("/api/route/start", json={"waypoints": [{"lat": 1, "lng": 1}, {"lat": 2, "lng": 1}], "speed": 5})
     monday, tuesday = datetime(2026, 12, 28, 8, 0), datetime(2026, 12, 29, 8, 0)
-    app.run_schedules(tuesday)
-    app.run_schedules(monday.replace(hour=9))
+    run_schedules(tuesday)
+    run_schedules(monday.replace(hour=9))
     assert connected.get("/api/status").json["moving"] == "route"
-    app.run_schedules(monday)
+    run_schedules(monday)
     state = connected.get("/api/status").json
     assert state["moving"] is None and state["location"] == {"lat": 10, "lon": 20}
 
@@ -332,12 +340,12 @@ def test_a_schedule_only_moves_the_phone_it_was_made_for(connected, phone, in_us
     in_use("yours", yours)
     connected.post("/api/location/set", json={"lat": 1, "lon": 1})
     connected.post("/api/route/start", json={"waypoints": [{"lat": 1, "lng": 1}, {"lat": 2, "lng": 1}], "speed": 5})
-    app.run_schedules(MONDAY_8)
+    run_schedules(MONDAY_8)
     assert (10, 20) not in yours.sent
     assert connected.get("/api/status").json["moving"] == "route", "the other phone goes on with what it was doing"
     assert notices(connected) == ['The schedule "Work" did not run. It is for another iPhone.']
     in_use("mine", phone)
-    app.run_schedules(MONDAY_8)
+    run_schedules(MONDAY_8)
     assert phone.sent[0] == (10, 20)
 
 
@@ -376,7 +384,7 @@ def test_a_schedule_without_a_phone_follows_the_one_in_use(connected, in_use, ma
         connected.post("/api/schedules", json={**AT_8, "phone": None})
     yours = Phone()
     in_use("yours", yours)
-    app.run_schedules(MONDAY_8)
+    run_schedules(MONDAY_8)
     assert yours.sent[0] == (10, 20) and notices(connected) == []
 
 
@@ -384,7 +392,7 @@ def test_two_schedules_that_do_not_run_are_both_told(connected, in_use):
     for name in ("Work", "Gym"):
         connected.post("/api/schedules", json={**AT_8, "name": name, "phone": "mine"})
     in_use("yours", Phone())
-    app.run_schedules(MONDAY_8)
+    run_schedules(MONDAY_8)
     assert len(notices(connected)) == 2
 
 
@@ -402,15 +410,110 @@ def test_a_schedule_missed_while_asleep_is_told_and_does_not_run_late(connected,
     for name, at in (("Work", "08:00"), ("Lunch", "11:30")):
         connected.post("/api/schedules", json={**AT_8, "name": name, "time": at, "phone": None})
     storage.schedules.save({"id": "off", **AT_8, "name": "Off", "enabled": False})
-    app.tell_missed_schedules(datetime(2026, 12, *last), datetime(2026, 12, *now))
+    tell_missed_schedules(datetime(2026, 12, *last), datetime(2026, 12, *now))
     said = notices(connected)
     assert len(said) == (1 if missed else 0) and all(f'"{name}"' in said[0] for name in missed)
     assert phone.sent == []
 
 
+@pytest.fixture
+def watch(connected, monkeypatch):
+    """The schedules at work, for a phone that is walking a route. The file can be locked by another program."""
+    storage.schedules.save({"id": "1", **AT_8, "phone": "mine"})
+    storage.schedules.save({"id": "2", **AT_8, "name": "Lunch", "time": "12:00", "phone": "mine"})
+    real, watch = storage.SavedList.read, app.ScheduleWatch()
+    watch.reads, watch.locked = 0, False
+
+    def read(saved):
+        if saved is storage.schedules:
+            watch.reads += 1
+            if watch.locked:
+                raise StorageError("Could not read your saved schedules. Nothing was changed.")
+        return real(saved)
+
+    monkeypatch.setattr(storage.SavedList, "read", read)
+    return watch
+
+
+def at(hour, minute):
+    return datetime(2026, 12, 28, hour, minute)
+
+
+def test_the_schedules_are_read_once_a_minute(watch, phone):
+    watch.check(at(7, 59))
+    watch.check(at(7, 59))
+    assert watch.reads == 1 and phone.sent == []
+    watch.check(at(8, 0))
+    watch.check(at(8, 0))
+    assert watch.reads == 2 and phone.sent.count((10, 20)) == 1
+
+
+def test_schedules_that_cannot_be_read_say_so_once_and_name_what_was_missed(watch, connected, phone):
+    watch.check(at(7, 59))
+    watch.locked = True
+    for minute in range(3):
+        watch.check(at(8, minute))
+        watch.check(at(8, minute))
+    said = connected.get("/api/status").json["notices"]
+    assert len(said) == 1 and "schedules cannot run" in said[0]["text"]
+    connected.delete(f"/api/notices/{said[0]['id']}")
+    watch.check(at(8, 3))
+    assert notices(connected) == [], "read and closed, and it is still the same trouble"
+    watch.locked = False
+    watch.check(at(8, 4))
+    assert phone.sent == [], "nothing runs late"
+    assert notices(connected) == ['Missed while your schedules could not be read: "Work" (08:00).']
+    watch.locked = True
+    watch.check(at(9, 0))
+    assert len(notices(connected)) == 2, "this is another time"
+
+
+def test_a_file_that_can_be_read_again_within_the_minute_runs_on_time(watch, connected, phone):
+    watch.check(at(7, 59))
+    watch.locked = True
+    watch.check(at(8, 0))
+    watch.locked = False
+    watch.check(at(8, 0))
+    assert phone.sent[0] == (10, 20)
+
+
+def test_schedules_that_cannot_be_read_from_the_start(watch, connected, phone):
+    watch.locked = True
+    watch.check(at(8, 0))
+    watch.locked = False
+    watch.check(at(8, 2))
+    assert '"Work" (08:00)' in notices(connected)[-1]
+
+
+def test_a_schedule_that_ends_a_movement_says_so(connected, phone):
+    """Someone may come back to a phone that is not where they left it."""
+    storage.schedules.save({"id": "1", **AT_8, "phone": "mine"})
+    run_schedules(MONDAY_8)
+    assert notices(connected) == [], "nothing was going on"
+    connected.post("/api/route/start", json={"waypoints": [{"lat": 1, "lng": 1}, {"lat": 2, "lng": 1}], "speed": 5})
+    run_schedules(MONDAY_8)
+    assert notices(connected) == ['The schedule "Work" ran, so the route stopped.']
+
+
+# ── Messages about what happened by itself ─────────────────────
+
+def test_a_message_stays_until_it_is_closed(connected):
+    location = app.connection.location
+    for n in range(8):
+        location.report(f"Number {n}")
+    location.report("Number 3")
+    assert notices(connected) == [f"Number {n}" for n in range(8)], "none is pushed out, and none is there twice"
+    shown = connected.get("/api/status").json["notices"]
+    assert connected.delete(f"/api/notices/{shown[6]['id']}").status_code == 200
+    assert notices(connected) == [f"Number {n}" for n in range(8) if n != 6], "the earlier ones stay"
+    assert connected.delete(f"/api/notices/{shown[6]['id']}").status_code == 200
+    location.report("Number 6")
+    assert notices(connected)[-1] == "Number 6", "after it was closed it can happen again"
+
+
 def test_a_schedule_switched_off_earlier_stays_off(connected, phone):
     storage.schedules.save({"id": "1", "name": "Off", "lat": 1, "lon": 2, "time": "08:00", "days": ["mon"], "enabled": False})
-    app.run_schedules(datetime(2026, 12, 28, 8, 0))
+    run_schedules(datetime(2026, 12, 28, 8, 0))
     assert phone.sent == []
 
 

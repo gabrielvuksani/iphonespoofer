@@ -94,6 +94,12 @@ def api_status():
     return jsonify({"phone": connection.info(), **about})
 
 
+@app.route("/api/notices/<int:notice_id>", methods=["DELETE"])
+def api_notice_close(notice_id):
+    connection.location.close_notice(notice_id)
+    return jsonify({})
+
+
 @app.route("/api/devices")
 def api_devices_list():
     """List all unique devices visible to the tunnel."""
@@ -446,23 +452,26 @@ def _is_due(s, at):
     return s.get("time") == at.strftime("%H:%M") and DAYS[at.weekday()] in (s.get("days") or []) and s.get("enabled", True)
 
 
-def run_schedules(now):
+def run_schedules(schedules, now):
     """Set the place of every schedule due in this minute."""
-    for s in storage.schedules.read():
+    for s in schedules:
         if not _is_due(s, now):
             continue
+        name = f"The schedule \"{s.get('name')}\""
         try:
-            connection.location.set_location(s.get("lat"), s.get("lon"), phone=s.get("phone"))
+            ended = connection.location.set_location(s.get("lat"), s.get("lon"), phone=s.get("phone"))
+            if ended:
+                connection.location.report(f"{name} ran, so the {ended} stopped.", "warning")
         except OtherPhone:
-            connection.location.report(f"The schedule \"{s.get('name')}\" did not run. It is for another iPhone.")
+            connection.location.report(f"{name} did not run. It is for another iPhone.")
         except Problem as e:
-            connection.location.report(f"The schedule \"{s.get('name')}\" did not run. {e}")
+            connection.location.report(f"{name} did not run. {e}")
 
 
-def tell_missed_schedules(last, now):
+def tell_missed_schedules(schedules, last, now, why):
     """Tell about the schedules whose time passed between these two minutes. They do not run late."""
     missed = []
-    for s in storage.schedules.read():
+    for s in schedules:
         try:
             at = datetime.strptime(str(s.get("time")), "%H:%M").time()
         except ValueError:
@@ -471,21 +480,39 @@ def tell_missed_schedules(last, now):
         if any(last < day < now and _is_due(s, day) for day in days):
             missed.append(f"\"{s.get('name')}\" ({s['time']})")
     if missed:
-        connection.location.report("Missed while the computer was asleep: " + ", ".join(missed) + ".", "warning")
+        connection.location.report(f"Missed while {why}: " + ", ".join(missed) + ".", "warning")
+
+
+class ScheduleWatch:
+    """Looks at the schedules once a minute. A minute in which they cannot be read is looked at again."""
+
+    def __init__(self):
+        self._last = None           # the last minute that was looked at
+        self._unreadable = False
+
+    def check(self, now):
+        if self._last is None:
+            self._last = now - timedelta(minutes=1)
+        if now == self._last:
+            return
+        try:
+            schedules = storage.schedules.read()
+        except StorageError as e:
+            print(f"[!] {e}")
+            if not self._unreadable:
+                connection.location.report("Your schedules cannot run, because their file could not be read. The app keeps trying.")
+            self._unreadable = True
+            return
+        tell_missed_schedules(schedules, self._last, now,
+                              "your schedules could not be read" if self._unreadable else "the computer was asleep")
+        self._last, self._unreadable = now, False
+        run_schedules(schedules, now)
 
 
 def _schedule_loop():
-    last = None
+    watch = ScheduleWatch()
     while True:
-        now = datetime.now().replace(second=0, microsecond=0)
-        if now != last:
-            try:
-                if last:
-                    tell_missed_schedules(last, now)
-                run_schedules(now)
-            except StorageError as e:
-                print(f"[!] {e}")
-            last = now
+        watch.check(datetime.now().replace(second=0, microsecond=0))
         time.sleep(30)
 
 

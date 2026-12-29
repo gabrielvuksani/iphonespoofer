@@ -1025,11 +1025,87 @@ def test_the_running_route_can_be_drawn_again(service, clock):
     assert service.running_route() == started
     assert started["id"] == service.status()["route"]["id"]
     assert started["waypoints"] == STREET and not started["track"]
+    assert (started["speed_kmh"], started["mode"], started["vary_speed"]) == (5, "loop", False)
     assert len(started["path"]) == 3
     assert service.start_route(STREET, 5, track=True)["id"] != started["id"]
     service.stop("route")
     with pytest.raises(Problem):
         service.running_route()
+
+
+def looking_up(service, monkeypatch, meanwhile, ends=None):
+    """Start a route, and do something while its roads are being looked up."""
+    def look(points):
+        meanwhile()
+        if ends:
+            raise ends
+        return points
+
+    monkeypatch.setattr(location_service, "find_roads", look)
+    return service.start_route(STREET, 40, mode="pingpong", vary_speed=True)
+
+
+def test_a_lookup_can_be_seen_by_a_page_that_was_opened_later(service, monkeypatch):
+    seen = []
+    started = looking_up(service, monkeypatch, lambda: seen.extend([service.status(), service.running_route()]))
+    state, drawn = seen
+    assert state["moving"] is None
+    assert state["lookup"] == {"id": started["id"], "error": None}
+    assert drawn == {**started, "path": None, "distance_km": None}
+    assert (drawn["speed_kmh"], drawn["mode"], drawn["vary_speed"]) == (40, "pingpong", True)
+    assert service.status()["lookup"] is None and moving_now(service) == "route"
+
+
+@pytest.mark.parametrize("newer", [
+    lambda s: s.stop("route"), lambda s: s.set_location(*PARIS), lambda s: s.clear_location(), lambda s: s.start_wander(*HOME, 200, 5),
+], ids=["stop", "warp", "reset", "wander"])
+def test_a_lookup_that_was_called_off_is_gone_at_once(service, monkeypatch, newer):
+    service.set_location(*HOME)
+    seen = []
+    with pytest.raises(Superseded):
+        looking_up(service, monkeypatch, lambda: [newer(service), seen.append(service.status()["lookup"])])
+    assert seen == [None] and service.status()["lookup"] is None
+
+
+def test_a_lookup_that_fails_tells_why_also_to_a_page_that_did_not_ask(service, monkeypatch):
+    with pytest.raises(LookupFailed):
+        looking_up(service, monkeypatch, lambda: None, ends=LookupFailed("No road goes there."))
+    assert service.status()["lookup"]["error"] == "No road goes there."
+    with pytest.raises(Problem):
+        service.running_route()
+    service.set_location(*HOME)
+    assert service.status()["lookup"] is None, "something newer was asked for"
+
+
+def test_a_lookup_beside_a_running_route(service, monkeypatch, clock):
+    """Another window starts a second one. Until its roads are there the first goes on."""
+    first = service.start_route(STREET, 5)
+    seen = []
+    second = looking_up(service, monkeypatch, lambda: seen.append(service.status()))
+    assert seen[0]["moving"] == "route" and seen[0]["route"]["id"] == first["id"] and seen[0]["lookup"]["id"] == second["id"]
+
+
+@pytest.mark.parametrize("command", [lambda s: s.set_location(*PARIS), lambda s: s.clear_location()], ids=["warp", "reset"])
+def test_a_command_that_fails_says_what_it_ended(service, phone, clock, command):
+    service.set_location(*HOME)
+    for expected in (True, False):  # the second time nothing is moving any more
+        if expected:
+            service.start_wander(*HOME, 200, 5)
+        phone.broken = True
+        with pytest.raises(PhoneError) as refused:
+            command(service)
+        assert ("The wander has stopped." in str(refused.value)) is expected
+
+
+@pytest.mark.parametrize("kind", STARTS)
+def test_the_status_says_how_fast_it_really_goes(service, clock, kind):
+    service.set_location(*HOME)
+    assert service.status()["speed_kmh"] is None
+    STARTS[kind](service)
+    clock.run(service, 2)
+    assert service.status()["speed_kmh"] == 5
+    service.stop(kind)
+    assert service.status()["speed_kmh"] is None
 
 
 def test_wander_stays_in_its_circle(service, phone, clock):
