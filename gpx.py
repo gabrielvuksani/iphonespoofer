@@ -26,7 +26,7 @@ def read(data):
     if tag is None:
         raise Problem("That GPX file has no points in it.")
 
-    parts = [[_point(e, tag) for e in parent if _kind(e) == tag] for parent in root.iter()]
+    parts = [[_point(e) for e in parent if _kind(e) == tag] for parent in root.iter()]
     parts = [part for part in parts if part]
     if any(_metres(a[-1], b[0]) > TINY_GAP for a, b in zip(parts, parts[1:])):
         raise Problem(f"That GPX file has {len(parts)} separate parts, and the phone would have to cross the gaps between them. "
@@ -38,12 +38,9 @@ def _metres(a, b):
     return geo.distance((a["lat"], a["lng"]), (b["lat"], b["lng"]))
 
 
-def _point(element, tag):
+def _point(element):
     lat, lon = geo.check_place(element.get("lat"), element.get("lon"))
-    point = {"lat": lat, "lng": lon}
-    if tag == "wpt":
-        point["name"] = next((e.text for e in element if _kind(e) == "name"), None)
-    return point
+    return {"lat": lat, "lng": lon}
 
 
 def write(points, name, track):

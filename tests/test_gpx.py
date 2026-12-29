@@ -6,13 +6,10 @@ from errors import Problem
 V11 = 'xmlns="http://www.topografix.com/GPX/1/1"'
 
 
-def test_reads_names_from_a_gpx_file():
+def test_only_the_places_are_read_from_a_gpx_file():
     text = f"""<gpx {V11}>
       <wpt lat="1.5" lon="2.5"><name>Cafe</name></wpt><wpt lat="3" lon="4"/></gpx>"""
-    assert gpx.read(text.encode())["waypoints"] == [
-        {"lat": 1.5, "lng": 2.5, "name": "Cafe"},
-        {"lat": 3.0, "lng": 4.0, "name": None},
-    ]
+    assert gpx.read(text.encode())["waypoints"] == [{"lat": 1.5, "lng": 2.5}, {"lat": 3.0, "lng": 4.0}]
 
 
 @pytest.mark.parametrize("space", [V11, 'xmlns="http://www.topografix.com/GPX/1/0"', ""])
