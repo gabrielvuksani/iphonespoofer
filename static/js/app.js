@@ -90,7 +90,7 @@ async function request(method, path, body) {
 }
 const get = path => request("GET", path);
 const post = (path, body) => request("POST", path, body);
-const remove = path => request("DELETE", path);
+const remove = (path, body) => request("DELETE", path, body);
 
 /** Do what someone asked for, and say so if it did not work. */
 async function attempt(action) {
@@ -589,7 +589,7 @@ function timeAgo(seconds) {
 function loadSaved() {
     return loadList("saved-list", "/api/saved", "No saved locations", p => ({
         name: p.name, detail: near(p), pick: () => goTo(p.lat, p.lon),
-        drop: async () => { await remove("/api/saved/" + encodeURIComponent(p.name)); await loadSaved(); },
+        drop: async () => { await remove("/api/saved", { name: p.name }); await loadSaved(); },
     }));
 }
 
@@ -612,7 +612,7 @@ function loadProfiles() {
     return loadList("profile-list", "/api/profiles", "No profiles", p => ({
         name: p.name, detail: near(p),
         pick: () => attempt(async () => {
-            const profile = await post("/api/profiles/" + encodeURIComponent(p.name) + "/load");
+            const profile = await post("/api/profiles/load", { name: p.name });
             useSettings(profile.speed, profile.route_mode);
             if (isPlace(profile.lat, profile.lon)) {
                 arrived(profile);
@@ -620,7 +620,7 @@ function loadProfiles() {
             }
             toast('Profile "' + p.name + '" loaded');
         }),
-        drop: async () => { await remove("/api/profiles/" + encodeURIComponent(p.name)); await loadProfiles(); },
+        drop: async () => { await remove("/api/profiles", { name: p.name }); await loadProfiles(); },
     }));
 }
 

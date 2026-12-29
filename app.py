@@ -350,13 +350,13 @@ def api_saved_list():
 @app.route("/api/saved", methods=["POST"])
 def api_saved_add():
     data = _body()
-    storage.places.save({"name": _name(data), **_place(data), "category": data.get("category", "default")})
+    storage.places.save({"name": _name(data), **_place(data)})
     return jsonify({})
 
 
-@app.route("/api/saved/<path:name>", methods=["DELETE"])
-def api_saved_delete(name):
-    storage.places.delete(name)
+@app.route("/api/saved", methods=["DELETE"])
+def api_saved_delete():
+    storage.places.delete(_body().get("name"))
     return jsonify({})
 
 
@@ -423,8 +423,9 @@ def api_profiles_save():
     return jsonify({})
 
 
-@app.route("/api/profiles/<path:name>/load", methods=["POST"])
-def api_profiles_load(name):
+@app.route("/api/profiles/load", methods=["POST"])
+def api_profiles_load():
+    name = _body().get("name")
     profile = next((p for p in storage.profiles.read() if p.get("name") == name), None)
     if profile is None:
         raise Problem("That profile is not there any more.")
@@ -433,9 +434,9 @@ def api_profiles_load(name):
     return jsonify(profile)
 
 
-@app.route("/api/profiles/<path:name>", methods=["DELETE"])
-def api_profiles_delete(name):
-    storage.profiles.delete(name)
+@app.route("/api/profiles", methods=["DELETE"])
+def api_profiles_delete():
+    storage.profiles.delete(_body().get("name"))
     return jsonify({})
 
 

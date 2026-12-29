@@ -84,7 +84,7 @@ def test_nothing_is_loaded_from_another_site():
 
 def test_saved_things_do_not_need_a_phone(client):
     saved = {
-        "/api/saved": {"name": "Home", "lat": 1, "lon": 2, "category": "work"},
+        "/api/saved": {"name": "Home", "lat": 1, "lon": 2},
         "/api/profiles": {"name": "Bike", "lat": 1, "lon": 2, "speed": 22, "route_mode": "loop"},
         "/api/schedules": {"name": "Work", "lat": 1, "lon": 2, "time": "08:00", "days": ["mon"]},
         "/api/routes": {"name": "Park", "waypoints": [{"lat": 1, "lng": 2}, {"lat": 3, "lng": 4}], "speed": 9, "mode": "loop",
@@ -94,9 +94,40 @@ def test_saved_things_do_not_need_a_phone(client):
         assert client.post(address, json=item).status_code == 200, address
         listed = client.get(address).json
         assert [{k: i[k] for k in item} for i in listed] == [item], address
-        key = listed[0].get("id") or listed[0]["name"]
-        assert client.delete(f"{address}/{key}").status_code == 200
+        if "id" in listed[0]:
+            assert client.delete(f"{address}/{listed[0]['id']}").status_code == 200
+        else:
+            assert client.delete(address, json={"name": listed[0]["name"]}).status_code == 200
         assert client.get(address).json == []
+
+
+NAMES = ["Beach", "/Beach", "Beach/", "A//B", "A/B", ".", "..", "100% #1?", "caf\u00e9 \u6d77", "a\\b"]
+
+
+@pytest.mark.parametrize("address, more", [("/api/saved", {}), ("/api/profiles", {"speed": 5, "route_mode": "once"})])
+def test_any_name_can_be_deleted_and_only_that_one(client, address, more):
+    for name in NAMES:
+        assert client.post(address, json={"name": name, "lat": 1, "lon": 2, **more}).status_code == 200
+    left = list(NAMES)
+    for name in reversed(NAMES):
+        assert client.delete(address, json={"name": name}).status_code == 200
+        left.remove(name)
+        assert [item["name"] for item in client.get(address).json] == left
+
+
+def test_the_profile_that_loads_is_the_one_that_was_picked(connected, phone):
+    for lat, name in enumerate(NAMES):
+        connected.post("/api/profiles", json={"name": name, "lat": lat, "lon": 0, "speed": 5, "route_mode": "once"})
+    for lat, name in enumerate(NAMES):
+        assert connected.post("/api/profiles/load", json={"name": name}).json["name"] == name
+        assert connected.get("/api/status").json["location"]["lat"] == lat
+
+
+def test_the_category_of_a_place_saved_earlier_stays_in_the_file(client):
+    storage.places.save({"name": "Home", "lat": 1, "lon": 2, "category": "work"})
+    client.post("/api/saved", json={"name": "Gym", "lat": 3, "lon": 4})
+    client.post("/api/saved", json={"name": "Home", "lat": 5, "lon": 6})
+    assert storage.places.read() == [{"name": "Home", "lat": 5, "lon": 6, "category": "work"}, {"name": "Gym", "lat": 3, "lon": 4}]
 
 
 @pytest.mark.parametrize("address, body", [
@@ -143,7 +174,7 @@ def test_every_way_in_refuses_a_wrong_place(connected, phone, lat, lon):
 
 def test_a_wrong_place_saved_earlier_never_reaches_the_phone(connected, phone):
     storage.profiles.save({"name": "Old", "lat": 91, "lon": -45})
-    assert connected.post("/api/profiles/Old/load").status_code == 400
+    assert connected.post("/api/profiles/load", json={"name": "Old"}).status_code == 400
     storage.schedules.save({"id": "1", "name": "Old", "lat": 91, "lon": 0, "time": "08:00", "days": ["mon"]})
     app.run_schedules(datetime(2026, 12, 28, 8, 0))
     assert phone.sent == []
@@ -199,7 +230,7 @@ def test_undo(connected):
 def test_loading_a_profile_moves_the_phone_and_returns_its_settings(connected, phone):
     connected.post("/api/profiles", json={"name": "Bike/fast", "lat": 5, "lon": 6, "speed": 40, "route_mode": "pingpong"})
     connected.post("/api/route/start", json={"waypoints": [{"lat": 1, "lng": 1}, {"lat": 2, "lng": 1}], "speed": 5})
-    loaded = connected.post("/api/profiles/Bike%2Ffast/load").json
+    loaded = connected.post("/api/profiles/load", json={"name": "Bike/fast"}).json
     assert (loaded["speed"], loaded["route_mode"]) == (40, "pingpong")
     state = connected.get("/api/status").json
     assert state["location"] == {"lat": 5, "lon": 6} and state["moving"] is None
@@ -207,7 +238,7 @@ def test_loading_a_profile_moves_the_phone_and_returns_its_settings(connected, p
 
 def test_a_profile_can_hold_only_settings(client):
     assert client.post("/api/profiles", json={"name": "Fast", "lat": None, "lon": None, "speed": 40, "route_mode": "once"}).status_code == 200
-    assert client.post("/api/profiles/Fast/load").json["speed"] == 40
+    assert client.post("/api/profiles/load", json={"name": "Fast"}).json["speed"] == 40
 
 
 @pytest.mark.parametrize("days", [[], None, "mon", ["someday"]])

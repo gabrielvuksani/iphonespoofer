@@ -67,12 +67,12 @@ class SavedList:
             raise StorageError(f"Could not save your {self.name}. Check that the disk is not full.") from e
 
     def save(self, item, first=False, limit=None):
-        """Add an item, or put it in place of the one with the same key."""
+        """Add an item, or update the one with the same key. What this version does not know about that one stays."""
         with self._lock:
             items = self.read()
             same = [n for n, old in enumerate(items) if self._key and old.get(self._key) == item[self._key]]
             if same:
-                items[same[0]] = item
+                items[same[0]] = {**items[same[0]], **item}
             else:
                 items.insert(0 if first else len(items), item)
             self._write(items[:limit])
