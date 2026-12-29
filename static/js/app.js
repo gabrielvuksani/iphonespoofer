@@ -27,10 +27,11 @@ const MAP_STYLES = {
     dark: "https://tiles.openfreemap.org/styles/dark",
     light: "https://tiles.openfreemap.org/styles/positron",
 };
-const MAP_CREDIT = '<a href="https://openfreemap.org">OpenFreeMap</a> &copy; <a href="https://www.openmaptiles.org/">OpenMapTiles</a> Data from <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>';
 
-// What the road service asks to be shown.
+// What the road service asks to be shown. The map brings its own credits.
 const ROAD_CREDIT = 'Roads by <a href="https://project-osrm.org">OSRM</a>, <a href="https://www.openstreetmap.org/fixthemap">fix the map</a>';
+// Roads and search come from here too, so it is named as long as the map does not do that.
+const DATA_CREDIT = 'Data from <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>';
 
 const POPULAR = [
     { name: "Times Square, NYC", lat: 40.7580, lon: -73.9855 },
@@ -397,9 +398,10 @@ function startMap() {
 /** Draw the map. When that fails, say so in its place and leave the rest of the app working. */
 function showMap(dark) {
     darkTiles = dark;
+    creditData(true);
     if (mapLayer) map.removeLayer(mapLayer);
     show("map-message", false);
-    const layer = L.maplibreGL({ style: dark ? MAP_STYLES.dark : MAP_STYLES.light, attribution: MAP_CREDIT });
+    const layer = L.maplibreGL({ style: dark ? MAP_STYLES.dark : MAP_STYLES.light });
     try {
         layer.addTo(map);
     } catch (e) {
@@ -411,9 +413,17 @@ function showMap(dark) {
     mapLayer = layer;
     let drawn = false;
     layer.getMaplibreMap().once("style.load", () => { drawn = true; });
+    layer.getMaplibreMap().once("load", () => {
+        if (layer === mapLayer) creditData(!layer.getAttribution().includes("OpenStreetMap"));
+    });
     layer.getMaplibreMap().on("error", () => {
         if (!drawn && layer === mapLayer) showMapMessage("The map did not load. Check your internet connection.");
     });
+}
+
+function creditData(needed) {
+    map.attributionControl.removeAttribution(DATA_CREDIT);
+    if (needed) map.attributionControl.addAttribution(DATA_CREDIT);
 }
 
 function showMapMessage(text) {
