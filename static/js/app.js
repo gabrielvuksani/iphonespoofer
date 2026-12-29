@@ -1,20 +1,20 @@
 // Text from people and from search goes in with textContent, never as HTML.
 
 // ── State ────────────────────────────────────────────────────
-let map, marker, mapLayer, routeLayer;
+let map, mapLayer, routeLayer;
+let phoneMarker = null, marker = null;
+let chosen = false;             // the boxes hold a place someone is choosing, not where the iPhone is
 let shown = null;               // the last status from the app
 let statusTurn = 0;             // a status asked for before something changed is out of date
 let statusTimer = null;
-let lastPhone = null;
-let route = { points: [], track: false, path: null, distance: 0 };
-let findingRoads = false;
+let route = { id: null, points: [], track: false, path: null, distance: null };
+let lookup = null;              // the start that is still waiting for its roads
 let darkTiles = true;
 let teleportMode = false;
 let followMode = false;
 let coordFormat = localStorage.getItem("coord_fmt") || "dd";
 let lightTheme = localStorage.getItem("theme") === "light";
 let searchTimer = null;
-let searchHighlight = -1;
 
 const NEW_YORK = [40.7128, -74.006];
 
@@ -37,6 +37,9 @@ const POPULAR = [
 ];
 
 const PIN_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0118 0z"/><circle cx="12" cy="10" r="3"/></svg>';
+
+const PHONE_ICON = { className: "neon-marker-container", html: '<div class="neon-marker"><div class="neon-marker-pulse"></div><div class="neon-marker-dot"></div></div>', iconSize: [20, 20], iconAnchor: [10, 10] };
+const MARKER_ICON = { className: "pin-marker", html: '<svg width="30" height="30" viewBox="0 0 24 24"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0118 0z"/><circle cx="12" cy="10" r="3"/></svg>', iconSize: [30, 30], iconAnchor: [15, 29] };
 
 // ── Helpers ──────────────────────────────────────────────────
 function $(id) { return document.getElementById(id); }
@@ -62,6 +65,24 @@ function toast(message, type = "success") {
     const el = element("div", "toast " + type, message);
     $("toasts").appendChild(el);
     setTimeout(() => { el.classList.add("out"); setTimeout(() => el.remove(), 300); }, type === "success" ? 3000 : 6000);
+}
+
+/** What happened while nobody was pressing anything stays until it is closed, or until it is solved. */
+function showNotices(notices) {
+    document.querySelectorAll(".toast[data-notice]").forEach(el => {
+        if (!notices.some(n => String(n.id) === el.dataset.notice)) el.remove();
+    });
+    if (document.querySelector("dialog[open]")) return; // behind it nobody would see them
+    const seen = Number(sessionStorage.getItem("last_notice"));
+    for (const notice of notices.filter(n => n.id > seen)) {
+        const el = element("div", "toast " + notice.type, notice.text), close = element("button", "hud-panel-close", "\u00D7");
+        el.dataset.notice = notice.id;
+        close.setAttribute("aria-label", "Close message");
+        close.addEventListener("click", () => el.remove());
+        el.append(close);
+        $("toasts").appendChild(el);
+        sessionStorage.setItem("last_notice", notice.id);
+    }
 }
 
 /** Talk to the app. Throws, in words for the person, unless it said yes. */
@@ -113,11 +134,17 @@ document.addEventListener("DOMContentLoaded", () => {
     onClick("btn-clear", reset);
     onClick("btn-undo", undo);
     onClick("btn-paste", pasteCoords);
+    onClick("btn-marker-clear", () => { chosen = false; showPlaces(); });
+    placeBoxes().forEach(box => {
+        box.addEventListener("input", () => { chosen = placeBoxes().some(b => b.value); showPlaces(); });
+        box.addEventListener("blur", showPlaces);
+    });
     onClick("btn-route-start", startRoute);
-    onClick("btn-route-stop", async () => { await post("/api/route/stop"); toast("Route stopped"); });
+    onClick("btn-route-stop", async () => { await stopRoute(); toast("Route stopped"); });
     onClick("btn-route-pause", () => post("/api/route/pause"));
     onClick("btn-route-resume", () => post("/api/route/resume"));
-    onClick("btn-route-clear", async () => { await post("/api/route/stop"); setRoute([]); });
+    onClick("btn-route-clear", async () => { await stopRoute(); setRoute([]); });
+    onClick("btn-route-add", () => { const { lat, lon } = chosenPlace(); addPoint(lat, lon); });
     onClick("btn-route-save", saveRoute);
     onClick("btn-gpx-export", exportGPX);
     $("btn-gpx-import").addEventListener("click", () => $("gpx-file").click());
@@ -153,9 +180,6 @@ document.addEventListener("DOMContentLoaded", () => {
     }));
     choose(tabs, tabs[0]);
 
-    const categories = document.querySelectorAll(".cat-pill");
-    categories.forEach(b => b.addEventListener("click", () => choose(categories, b)));
-    choose(categories, categories[0]);
     document.querySelectorAll(".day-pill").forEach(b => {
         b.setAttribute("aria-pressed", b.classList.contains("active"));
         b.addEventListener("click", () => b.setAttribute("aria-pressed", b.classList.toggle("active")));
@@ -163,7 +187,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
     setUpForm("save", "btn-save", chosenPlace, savePlace);
     setUpForm("schedule", "btn-schedule-add", chosenPlace, saveSchedule);
-    setUpForm("profile", "btn-profile-save", () => {}, saveProfile);
+    setUpForm("profile", "btn-profile-save", () => { const place = typedPlace(); return isPlace(place) ? place : null; }, saveProfile);
     setUpPanels();
     setUpSearch();
     setUpSteering();
@@ -195,32 +219,25 @@ async function refresh() {
 }
 
 function render(state) {
-    const before = shown;
+    const before = shown, was = before?.location, now = state.location;
     shown = state;
     renderPhone(state.phone, before?.phone);
-
-    // The marker follows the phone, but stays where someone put it while the phone holds still.
-    const was = before?.location, now = state.location;
-    const switched = state.phone.udid && lastPhone && state.phone.udid !== lastPhone;
-    lastPhone = state.phone.udid || lastPhone;
-    if (switched || (was && !now)) clearMarker();
-    if (now && (switched || now.lat !== was?.lat || now.lon !== was?.lon)) {
-        placeMarker(now.lat, now.lon);
+    if (now && (now.lat !== was?.lat || now.lon !== was?.lon)) {
         if (!before) map.setView([now.lat, now.lon]);
         else if (followMode && state.moving) map.panTo([now.lat, now.lon], { animate: true, duration: 0.3 });
     }
-
     $("btn-undo").disabled = !state.undo;
     $("btn-undo").title = state.undo ? "Back to " + short(state.undo) : "Nothing to undo";
     $("btn-wander-start").disabled = state.moving === "wander";
     $("btn-wander-stop").disabled = state.moving !== "wander";
     renderRoute(state, before);
+    showPlaces();
     renderCooldown(state.cooldown);
-    if (state.problem && before && state.problem.id !== before.problem?.id) toast(state.problem.text, "error");
+    showNotices(state.notices);
 }
 
 function renderPhone(phone, before) {
-    const type = phone.connected ? phone.connection_type : "";
+    const type = phone.connected ? phone.connection_type || "Connected" : "";
     $("device-dot").classList.toggle("connected", phone.connected);
     $("device-label").textContent = phone.connected ? phone.name : phone.connecting ? "Connecting..." : "No device";
     $("dev-conn").textContent = $("status-conn-text").textContent = type;
@@ -231,28 +248,32 @@ function renderPhone(phone, before) {
     show("setup-guide", !phone.connected);
     $("dev-ios").textContent = phone.ios_version || "";
     $("dev-model").textContent = phone.model || "";
-    $("dev-udid").textContent = phone.udid || "";
-    if (phone.connected && !before?.connected) { $("connect-status").textContent = ""; toast("iPhone connected (" + type + ")"); }
+    $("dev-udid").textContent = phone.udid ? shortId(phone.udid) : "";
+    $("dev-udid").title = phone.udid || "";
+    if (phone.connected && !before?.connected) {
+        $("connect-status").textContent = "";
+        toast("iPhone connected" + (phone.connection_type ? " (" + type + ")" : ""));
+    }
     if (!phone.connected && before?.connected) toast("The iPhone disconnected", "error");
 }
 
 function renderRoute(state, before) {
     const running = state.moving === "route", now = state.route;
-    $("btn-route-stop").disabled = !running;
     show("btn-route-pause", running && !now.paused);
     show("btn-route-resume", running && now.paused);
     show("route-progress", running);
     show("status-route", running);
+    showSpeed();
     updateRouteButtons();
     if (running) {
         const percent = Math.round(now.progress_pct) + "%";
         $("progress-bar").style.width = percent;
         $("route-pct").textContent = percent;
         $("status-route-text").textContent = now.left_km.toFixed(1) + " km | " + Math.ceil(now.left_km / now.speed_kmh * 60) + " min | " + percent;
-    } else if (before?.moving === "route" && now?.completed) {
-        toast("Route completed");
-        show("btn-route-save", route.points.length > 1);
+        if (now.id !== route.id && !lookup) showRunningRoute();
     }
+    const finished = before?.route?.completed && before.route.id;
+    if (before && now?.completed && now.id !== finished) toast("Route completed");
 }
 
 function renderCooldown(c) {
@@ -282,6 +303,9 @@ async function connect(wifi, udid = null) {
     refresh();
 }
 
+/** Phones with the same chip have ids that begin alike, so the end tells them apart. */
+function shortId(udid) { return "\u2026" + udid.slice(-8); }
+
 async function toggleDeviceMenu() {
     const menu = $("device-dropdown"), badge = $("device-badge");
     if (!menu.classList.contains("hidden")) return closeDeviceMenu();
@@ -289,12 +313,17 @@ async function toggleDeviceMenu() {
     try { phones = await get("/api/devices"); } catch (e) { return toast(e.message, "error"); }
     menu.replaceChildren(...phones.map(phone => {
         const option = element("button", "device-option");
-        option.append(element("span", "mono", phone.udid.substring(0, 12) + "..."),
+        option.append(element("span", "mono", "iPhone " + shortId(phone.udid)),
             ...phone.connection_types.map(t => element("span", "conn-badge " + t.toLowerCase(), t)));
+        option.title = phone.udid;
+        if (phone.udid === shown?.phone.udid) {
+            option.setAttribute("aria-current", "true");
+            option.append(element("span", "in-use", "In use"));
+        }
         option.addEventListener("click", () => {
             closeDeviceMenu();
             badge.focus();
-            connect(!phone.connection_types.includes("USB"), phone.udid);
+            connect(false, phone.udid);
         });
         return option;
     }));
@@ -314,12 +343,13 @@ function closeDeviceMenu() {
 
 // ── Map ──────────────────────────────────────────────────────
 function startMap() {
-    map = L.map("map", { zoomControl: false, maxZoom: 19, worldCopyJump: true }).setView(NEW_YORK, 13);
+    // Its own keys would move the map while the same keys steer the phone.
+    map = L.map("map", { zoomControl: false, maxZoom: 19, worldCopyJump: true, keyboard: false }).setView(NEW_YORK, 13);
     routeLayer = L.layerGroup().addTo(map);
     showMap(!lightTheme);
     map.on("click", e => {
         const { lat, lng } = e.latlng.wrap();
-        if (e.originalEvent.shiftKey) setRoute([...route.points, { lat, lng }], { track: route.track });
+        if (e.originalEvent.shiftKey) attempt(() => addPoint(lat, lng));
         else goTo(lat, lng, null);
     });
     map.on("mousemove", e => {
@@ -332,7 +362,7 @@ function startMap() {
     // Open near the person, unless they have already gone somewhere.
     const start = map.getCenter();
     get("/api/default-location").then(d => {
-        if (!marker && map.getCenter().equals(start)) map.setView([d.lat, d.lon], 13);
+        if (!chosen && !shown?.location && map.getCenter().equals(start)) map.setView([d.lat, d.lon], 13);
     }).catch(e => console.warn(e));
 }
 
@@ -370,51 +400,75 @@ function toggleTheme() {
     showMap(!lightTheme);
 }
 
-// ── Choosing a place ─────────────────────────────────────────
+// ── Two places ───────────────────────────────────────────────
+// Where the iPhone is comes from the app. The marker is the place someone is choosing: it stays until it is used or
+// cleared, whatever the iPhone does. The boxes hold the marker's place, and the iPhone's when there is no marker.
 function short(place) { return place.lat.toFixed(4) + ", " + place.lon.toFixed(4); }
 
-function isPlace(lat, lon) {
+function written({ lat, lon }) {
+    return coordFormat === "dms" ? toDMS(lat, "N", "S") + " " + toDMS(lon, "E", "W") : lat.toFixed(6) + ", " + lon.toFixed(6);
+}
+
+function isPlace({ lat, lon }) {
     return Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180;
+}
+
+function samePlace(a, b) { return a.lat.toFixed(6) === b.lat.toFixed(6) && a.lon.toFixed(6) === b.lon.toFixed(6); }
+
+function placeBoxes() { return [$("lat-input"), $("lon-input")]; }
+
+/** Decimals, however coordinates are written elsewhere. */
+function fillBoxes(place) {
+    $("lat-input").value = place ? place.lat.toFixed(6) : "";
+    $("lon-input").value = place ? place.lon.toFixed(6) : "";
+}
+
+function typedPlace() {
+    const [lat, lon] = placeBoxes().map(box => parseFloat(box.value));
+    return { lat, lon };
 }
 
 /** What the boxes say. Everything that needs a place reads it here. */
 function chosenPlace() {
-    const lat = parseFloat($("lat-input").value), lon = parseFloat($("lon-input").value);
-    if (isNaN(lat) || isNaN(lon)) throw new Error("Place a marker on the map first");
-    return { lat, lon };
+    const place = typedPlace();
+    if (isNaN(place.lat) || isNaN(place.lon)) throw new Error("Place a marker on the map first");
+    if (!isPlace(place)) throw new Error("That place is not on the map");
+    return place;
+}
+
+function showPlaces() {
+    const phone = shown?.location;
+    if (!chosen && !placeBoxes().includes(document.activeElement)) fillBoxes(phone);
+    const typed = typedPlace(), marked = chosen && isPlace(typed) && !(phone && samePlace(typed, phone));
+    phoneMarker = put(phoneMarker, phone, PHONE_ICON, "iPhone");
+    marker = put(marker, marked && typed, MARKER_ICON, "Marker");
+    $("phone-coords").textContent = phone ? written(phone) : shown?.phone.connected ? "Real location" : "--";
+    $("marker-coords").textContent = marked ? written(typed) : "Click the map to place it";
+    $("marker-coords").classList.toggle("hint", !marked);
+    show("btn-marker-clear", chosen);
+    updateRouteButtons();
+}
+
+/** Move a marker, or make it, or take it away when it has no place. */
+function put(existing, place, icon, title) {
+    if (!place) existing?.remove();
+    else if (existing) existing.setLatLng([place.lat, place.lon]);
+    else return L.marker([place.lat, place.lon], { icon: L.divIcon(icon), title, keyboard: false }).addTo(map);
+    return place ? existing : null;
+}
+
+function pick(lat, lon) {
+    chosen = true;
+    fillBoxes({ lat, lon });
+    showPlaces();
 }
 
 /** Put the marker on a place. In teleport mode the phone goes there too. */
 function goTo(lat, lon, zoom = 15) {
-    if (!isPlace(lat, lon)) return toast("That place is not on the map", "error");
+    if (!isPlace({ lat, lon })) return toast("That place is not on the map", "error");
     if (zoom) map.flyTo([lat, lon], zoom, { duration: 1 });
-    placeMarker(lat, lon);
+    pick(lat, lon);
     if (teleportMode) attempt(() => warp({ lat, lon }));
-}
-
-function placeMarker(lat, lon) {
-    if (marker) marker.setLatLng([lat, lon]);
-    else {
-        const icon = L.divIcon({ className: "neon-marker-container", html: '<div class="neon-marker"><div class="neon-marker-pulse"></div><div class="neon-marker-dot"></div></div>', iconSize: [20, 20], iconAnchor: [10, 10] });
-        marker = L.marker([lat, lon], { icon, keyboard: false }).addTo(map);
-    }
-    showCoords(lat, lon);
-    updateRouteButtons();
-}
-
-function clearMarker() {
-    marker?.remove();
-    marker = null;
-    $("lat-input").value = $("lon-input").value = "";
-    $("coord-text").textContent = "Click map to set location";
-    updateRouteButtons();
-}
-
-function showCoords(lat, lon) {
-    // The boxes always hold decimals, because every button reads them. The format only changes the text above.
-    $("lat-input").value = lat.toFixed(6);
-    $("lon-input").value = lon.toFixed(6);
-    $("coord-text").textContent = coordFormat === "dms" ? toDMS(lat, "N", "S") + " " + toDMS(lon, "E", "W") : lat.toFixed(6) + ", " + lon.toFixed(6);
 }
 
 function toDMS(degrees, positive, negative) {
@@ -427,7 +481,7 @@ function toggleCoordFormat() {
     coordFormat = coordFormat === "dd" ? "dms" : "dd";
     localStorage.setItem("coord_fmt", coordFormat);
     $("btn-coord-fmt").textContent = coordFormat.toUpperCase();
-    if (marker) showCoords(marker.getLatLng().lat, marker.getLatLng().lng);
+    showPlaces();
 }
 
 function toggleTeleport() {
@@ -440,20 +494,33 @@ function toggleTeleport() {
 async function pasteCoords() {
     let text;
     try { text = await navigator.clipboard.readText(); } catch (e) { throw new Error("The app may not read the clipboard"); }
-    const found = text.match(/@(-?\d+\.?\d*),(-?\d+\.?\d*)/) || text.match(/(-?\d+\.?\d*)[,\s]+(-?\d+\.?\d*)/);
-    const lat = parseFloat(found?.[1]), lon = parseFloat(found?.[2]);
-    if (!isPlace(lat, lon)) throw new Error("No coordinates in the clipboard");
-    map.flyTo([lat, lon], 15, { duration: 1 });
-    placeMarker(lat, lon);
-    toast("Pasted " + short({ lat, lon }));
+    const place = placeIn(text);
+    map.flyTo([place.lat, place.lon], 15, { duration: 1 });
+    pick(place.lat, place.lon);
+    toast("Pasted " + short(place));
+}
+
+/** The place in a map link or in plain coordinates. In a link the pin counts, and the middle of its map only without one. */
+function placeIn(text) {
+    try { text = decodeURIComponent(text); } catch (e) { /* a plain % is fine too */ }
+    text = text.replaceAll("+", " ").trim();
+    const number = "(-?\\d+(?:\\.\\d+)?)", pair = number + "[,\\s]+" + number + "(?![\\w.])";
+    const link = /:\/\/|^[\w.-]+\.[a-z]{2,}\//i.test(text);
+    const pins = [...text.matchAll(new RegExp("!3d" + number + "!4d" + number, "g"))];
+    const found = link ? pins.at(-1) || text.match(new RegExp("[=/]" + pair)) || text.match(new RegExp("@" + pair))
+        : text.match(new RegExp("(?:^|[^\\w.-])" + pair));
+    const place = { lat: parseFloat(found?.[1]), lon: parseFloat(found?.[2]) };
+    if (isPlace(place)) return place;
+    throw new Error(link ? "That link does not hold the place itself. Open it in your browser, then copy the long address from there."
+        : "No coordinates in the clipboard");
 }
 
 // ── Moving the phone there ───────────────────────────────────
-/** The phone is here now, or back on real GPS. Noted at once, so the next status leaves a place chosen since then alone. */
+/** The phone is there now, or back on real GPS. The marker is used then, unless someone has moved it on since. */
 function arrived(place) {
-    if (place) placeMarker(place.lat, place.lon);
-    else clearMarker();
     if (shown) shown.location = place && { lat: place.lat, lon: place.lon };
+    if (place && samePlace(typedPlace(), place)) chosen = false;
+    showPlaces();
 }
 
 async function warp(place) {
@@ -480,18 +547,21 @@ async function reset() {
 
 // ── Search ───────────────────────────────────────────────────
 function setUpSearch() {
-    const input = $("search-input");
+    const input = $("search-input"), box = $("search-results");
     input.addEventListener("input", () => {
         clearTimeout(searchTimer);
-        if (input.value.trim().length < 2) return hideSearch();
+        highlight(null); // it was for what the box said before
+        if (input.value.trim().length < 2) { box.replaceChildren(); return hideSearch(); }
         searchTimer = setTimeout(() => search(false), 250);
     });
-    input.addEventListener("focus", () => { if ($("search-results").children.length) $("search-results").classList.add("visible"); });
+    input.addEventListener("focus", () => box.classList.toggle("visible", box.children.length > 0));
     input.addEventListener("keydown", e => {
-        const items = [...$("search-results").querySelectorAll(".search-item")];
-        if (e.key === "ArrowDown") highlight(items, Math.min(searchHighlight + 1, items.length - 1));
-        else if (e.key === "ArrowUp") highlight(items, Math.max(searchHighlight - 1, 0));
-        else if (e.key === "Enter") items[searchHighlight] ? items[searchHighlight].click() : search(true);
+        const current = box.querySelector(".highlighted");
+        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+            box.classList.toggle("visible", box.children.length > 0);
+            const next = e.key === "ArrowUp" ? current?.previousElementSibling : current ? current.nextElementSibling : box.querySelector(".search-item");
+            highlight(next || current);
+        } else if (e.key === "Enter") current ? current.click() : search(true);
         else return;
         e.preventDefault();
     });
@@ -499,13 +569,13 @@ function setUpSearch() {
 
 function hideSearch() {
     $("search-results").classList.remove("visible");
-    searchHighlight = -1;
+    highlight(null);
 }
 
-function highlight(items, index) {
-    searchHighlight = index;
-    items.forEach((item, i) => item.classList.toggle("highlighted", i === index));
-    items[index]?.scrollIntoView({ block: "nearest" });
+function highlight(item) {
+    $("search-results").querySelector(".highlighted")?.classList.remove("highlighted");
+    item?.classList.add("highlighted");
+    item?.scrollIntoView({ block: "nearest" });
 }
 
 /** While someone types this stays quiet. Enter asks more places, and always gives an answer. */
@@ -533,11 +603,12 @@ async function search(enter) {
 }
 
 // ── Lists of saved things ────────────────────────────────────
-/** Rows of {name, detail, title, pick, drop}: a button to use one, and a button to delete it. */
+/** Rows of {name, note, detail, title, pick, drop}: a button to use one, and a button to delete it. */
 function fillList(id, rows, emptyText) {
     $(id).replaceChildren(...rows.map(row => {
         const item = element("div", "saved-item"), main = element(row.pick ? "button" : "div", "saved-pick");
         main.append(element("span", "saved-name", row.name));
+        if (row.note) main.firstChild.append(element("span", "saved-note", row.note));
         if (row.detail) main.append(element("span", "saved-coords", row.detail));
         if (row.title) main.title = row.title;
         if (row.pick) main.addEventListener("click", row.pick);
@@ -568,13 +639,13 @@ async function loadList(id, path, emptyText, toRow, keep = () => true) {
     }
 }
 
-function near(place) { return isPlace(place.lat, place.lon) ? place.lat.toFixed(2) + ", " + place.lon.toFixed(2) : "--"; }
+function near(place) { return isPlace(place) ? place.lat.toFixed(2) + ", " + place.lon.toFixed(2) : "--"; }
 
 /** The file keeps every visit. The list shows each place once, newest first. */
 function loadRecent() {
     const seen = new Set();
     return loadList("recent-list", "/api/history", "No recent locations", h => ({
-        name: isPlace(h.lat, h.lon) ? short(h) : "--", detail: timeAgo(h.ts), pick: () => goTo(h.lat, h.lon),
+        name: isPlace(h) ? short(h) : "--", detail: timeAgo(h.ts), pick: () => goTo(h.lat, h.lon),
     }), row => !seen.has(row.name) && seen.add(row.name));
 }
 
@@ -595,7 +666,8 @@ function loadSaved() {
 
 function loadSchedules() {
     return loadList("schedule-list", "/api/schedules", "No schedules", s => ({
-        name: s.name, detail: s.time + " " + dayNames(s.days || []), title: near(s),
+        name: s.name, note: s.phone ? "iPhone " + shortId(s.phone) : "any iPhone",
+        detail: s.time + " " + dayNames(s.days || []), title: near(s),
         drop: async () => { await remove("/api/schedules/" + encodeURIComponent(s.id)); await loadSchedules(); },
     }));
 }
@@ -614,7 +686,8 @@ function loadProfiles() {
         pick: () => attempt(async () => {
             const profile = await post("/api/profiles/load", { name: p.name });
             useSettings(profile.speed, profile.route_mode);
-            if (isPlace(profile.lat, profile.lon)) {
+            if (isPlace(profile)) {
+                pick(profile.lat, profile.lon);
                 arrived(profile);
                 map.flyTo([profile.lat, profile.lon], 15);
             }
@@ -626,52 +699,59 @@ function loadProfiles() {
 
 function loadRoutes() {
     return loadList("route-history-list", "/api/routes", "No saved routes", r => ({
-        name: r.name, detail: Number.isFinite(r.distance_km) ? r.distance_km.toFixed(1) + " km" : "",
-        pick: () => {
+        name: r.name, detail: r.distance_km > 0 ? r.distance_km.toFixed(1) + " km" : "",
+        pick: () => attempt(() => {
             const points = Array.isArray(r.waypoints) ? r.waypoints : [];
-            if (points.length < 2 || !points.every(p => isPlace(p.lat, p.lng))) return toast("That route has points that are not on the map", "error");
-            setRoute(points, { track: r.track, distance: r.distance_km });
+            if (points.length < 2 || !points.every(p => isPlace({ lat: p.lat, lon: p.lng }))) throw new Error("That route has points that are not on the map");
+            changeRoute(points, { track: r.track, distance: r.distance_km });
             useSettings(r.speed, r.mode);
             map.flyTo([points[0].lat, points[0].lng], 14);
             toast('Loaded "' + r.name + '"');
-        },
+        }),
         drop: async () => { await remove("/api/routes/" + encodeURIComponent(r.id)); await loadRoutes(); },
     }));
 }
 
 // ── Forms inside the panels ──────────────────────────────────
-function setUpForm(name, opener, check, save) {
+/** A form keeps the place it was opened with, and shows it. Clicks on the map after that are for later. */
+function setUpForm(name, opener, choosePlace, save) {
     const form = $(name + "-form"), field = $(name + "-name");
-    const close = () => { form.classList.add("hidden"); $(opener).focus(); };
-    form.close = close;
+    let place = null, saving = false;
+    form.close = () => { form.classList.add("hidden"); $(opener).focus(); };
     onClick(opener, () => {
-        check();
+        place = choosePlace();
+        $(name + "-place").textContent = place ? written(place) : "No place, only speed and mode";
         form.classList.remove("hidden");
         field.value = "";
         field.focus();
         form.scrollIntoView({ block: "nearest" });
     });
-    $("btn-" + name + "-cancel").addEventListener("click", close);
-    onClick("btn-" + name + "-confirm", async () => { await save(field.value); close(); });
+    $("btn-" + name + "-cancel").addEventListener("click", form.close);
+    form.addEventListener("submit", e => {
+        e.preventDefault();
+        if (saving) return;
+        saving = true;
+        attempt(async () => {
+            try { await save(field.value, place); form.close(); } finally { saving = false; }
+        });
+    });
 }
 
-async function savePlace(name) {
-    await post("/api/saved", { name, ...chosenPlace(), category: document.querySelector(".cat-pill.active").dataset.cat });
+async function savePlace(name, place) {
+    await post("/api/saved", { name, ...place });
     toast('Saved "' + name.trim() + '"');
     loadSaved();
 }
 
-async function saveSchedule(name) {
+async function saveSchedule(name, place) {
     const days = [...document.querySelectorAll(".day-pill.active")].map(b => b.dataset.day);
-    await post("/api/schedules", { name, ...chosenPlace(), time: $("schedule-time").value, days });
+    await post("/api/schedules", { name, ...place, time: $("schedule-time").value, days });
     toast("Schedule added");
     loadSchedules();
 }
 
-async function saveProfile(name) {
-    let place = { lat: null, lon: null };
-    try { place = chosenPlace(); } catch (e) { /* a profile can hold only the speed and mode */ }
-    await post("/api/profiles", { name, ...place, speed: speed(), route_mode: $("route-mode").value });
+async function saveProfile(name, place) {
+    await post("/api/profiles", { name, ...(place || { lat: null, lon: null }), speed: speed(), route_mode: $("route-mode").value });
     toast('Profile "' + name.trim() + '" saved');
     loadProfiles();
 }
@@ -683,7 +763,12 @@ function setSpeed(value) {
     $("speed-input").value = value;
     const buttons = [...document.querySelectorAll(".seg-btn")];
     choose(buttons, buttons.find(b => parseFloat(b.dataset.speed) === speed()));
-    $("status-speed-text").textContent = (speed() || 0) + " km/h";
+    showSpeed();
+}
+
+/** A running route keeps the speed it was started with. */
+function showSpeed() {
+    $("status-speed-text").textContent = (shown?.moving === "route" ? shown.route.speed_kmh : speed() || 0) + " km/h";
 }
 
 /** Bring back what was saved. Older saves may lack one or both. */
@@ -693,47 +778,83 @@ function useSettings(savedSpeed, mode) {
 }
 
 // ── Routes ───────────────────────────────────────────────────
+// The line on the map is the route the phone is following. So while one runs, or its roads are being looked up,
+// it cannot be changed, only stopped.
+function routeIsBusy() { return Boolean(lookup) || shown?.moving === "route"; }
+
+function changeRoute(points, about) {
+    if (routeIsBusy()) throw new Error("Stop the route first, then change it");
+    setRoute(points, about);
+}
+
 /** Show these points as the route. A track is already a path, so it is followed as it is. */
-function setRoute(points, { track = false, path = null, distance = 0 } = {}) {
-    route = { points, track: Boolean(track), path, distance };
+function setRoute(points, { id = null, track = false, path = null, distance = null } = {}) {
+    route = { id, points, track: Boolean(track), path, distance };
     routeLayer.clearLayers();
     const line = path || points.map(p => [p.lat, p.lng]);
     if (line.length > 1) L.polyline(line, path ? { color: "#8B5CF6", weight: 3, opacity: 0.6 } : { color: "#8B5CF6", weight: 2, dashArray: "8 6", opacity: 0.6 }).addTo(routeLayer);
+    const last = points.length - 1, closed = last > 0 && points[0].lat === points[last].lat && points[0].lng === points[last].lng;
     points.forEach((p, i) => {
-        if (route.track && i > 0 && i < points.length - 1) return;
+        if (route.track && i > 0 && (i < last || closed)) return;
         L.circleMarker([p.lat, p.lng], { radius: 6, color: "#8B5CF6", fillColor: "#8B5CF6", fillOpacity: 1, weight: 0 })
             .bindTooltip(String(i + 1), { permanent: true, direction: "center", className: "route-label" }).addTo(routeLayer);
     });
-    $("route-hint").textContent = !points.length ? "Shift+click map to add route points"
-        : points.length + (points.length > 1 ? " points" : " point") + ". Shift+click to add more";
-    show("btn-route-save", false);
     updateRouteButtons();
 }
 
-/** The line, the points or the marker, whichever is on the map. */
+function addPoint(lat, lng) {
+    const last = route.points.at(-1);
+    if (last && last.lat === lat && last.lng === lng) throw new Error("That is already the last point. Pick another place first");
+    changeRoute([...route.points, { lat, lng }], { track: route.track });
+}
+
+/** The line, the points or the place in the boxes, whichever there is. */
 function onScreen() {
     if (route.path) return { waypoints: route.path.map(([lat, lng]) => ({ lat, lng })), track: true };
     if (route.points.length) return { waypoints: route.points, track: route.track };
-    return { waypoints: marker ? [marker.getLatLng()] : [], track: false };
+    const place = typedPlace();
+    return { waypoints: isPlace(place) ? [{ lat: place.lat, lng: place.lon }] : [], track: false };
 }
 
 function updateRouteButtons() {
-    $("btn-route-start").disabled = route.points.length < 2 || findingRoads || shown?.moving === "route";
+    const busy = routeIsBusy(), count = route.points.length, points = count + (count === 1 ? " point" : " points");
+    $("btn-route-start").disabled = busy || count < 2;
+    $("btn-route-stop").disabled = !busy;
+    $("btn-gpx-import").disabled = $("btn-circular").disabled = busy;
     $("btn-gpx-export").disabled = !onScreen().waypoints.length;
+    show("btn-route-add", !busy);
+    show("btn-route-save", count > 1);
+    $("route-hint").textContent = lookup ? "Looking up roads..."
+        : busy ? points + ". Stop to change them."
+        : count ? points + ". Shift+click, or" : "Shift+click the map, or";
+}
+
+function showStarted(started) {
+    setRoute(started.waypoints, { id: started.id, track: started.track, path: started.path, distance: started.distance_km });
 }
 
 async function startRoute() {
-    const { points, track } = route, mode = $("route-mode").value;
-    findingRoads = true;
+    const mine = lookup = {};
     updateRouteButtons();
     try {
-        const started = await post("/api/route/start", { waypoints: points, track, speed: speed(), mode, randomize_speed: $("speed-randomize").checked });
-        if (points === route.points) setRoute(points, { track, path: started.path, distance: started.distance_km });
+        const started = await post("/api/route/start", { waypoints: route.points, track: route.track, speed: speed(), mode: $("route-mode").value, randomize_speed: $("speed-randomize").checked });
+        if (lookup !== mine) return; // stopped while it was on its way
+        showStarted(started);
         toast("Route started: " + started.distance_km + " km");
     } finally {
-        findingRoads = false;
+        if (lookup === mine) lookup = null;
         updateRouteButtons();
     }
+}
+
+async function stopRoute() {
+    await post("/api/route/stop");
+    lookup = null;
+}
+
+/** A route this page did not start, as after a reload. */
+async function showRunningRoute() {
+    try { showStarted(await get("/api/route")); } catch (e) { console.warn(e); }
 }
 
 async function saveRoute() {
@@ -741,7 +862,6 @@ async function saveRoute() {
     if (!name?.trim()) return;
     await post("/api/routes", { name, waypoints: route.points, track: route.track, speed: speed(), mode: $("route-mode").value, distance_km: route.distance });
     toast('Route "' + name.trim() + '" saved');
-    show("btn-route-save", false);
     loadRoutes();
 }
 
@@ -749,10 +869,11 @@ async function importGPX() {
     const file = $("gpx-file").files[0];
     $("gpx-file").value = "";
     if (!file) return;
-    const { waypoints, track } = await post("/api/gpx/import", file);
-    setRoute(waypoints, { track });
-    map.flyTo([waypoints[0].lat, waypoints[0].lng], 14);
-    toast("Imported " + waypoints.length + (waypoints.length > 1 ? " points" : " point"));
+    const { waypoints, track } = await post("/api/gpx/import", file), [first] = waypoints;
+    if (waypoints.length === 1) pick(first.lat, first.lng);
+    else changeRoute(waypoints, { track });
+    map.flyTo([first.lat, first.lng], 14);
+    toast(waypoints.length === 1 ? "That file holds one place. The marker is there now." : "Imported " + waypoints.length + " points");
 }
 
 async function exportGPX() {
@@ -778,8 +899,8 @@ async function startWander() {
 }
 
 async function makeCircle() {
-    const { waypoints } = await post("/api/route/circular", { ...chosenPlace(), radius: radius() });
-    setRoute(waypoints);
+    const { waypoints, track } = await post("/api/route/circular", { ...chosenPlace(), radius: radius() });
+    changeRoute(waypoints, { track });
     toast("Circle ready. Press Start to walk it.");
 }
 
@@ -787,21 +908,39 @@ async function makeCircle() {
 const KEYS = { w: "n", a: "w", s: "s", d: "e", arrowup: "n", arrowdown: "s", arrowleft: "w", arrowright: "e" };
 const heldKeys = new Set();
 let heldPad = null;
+let padPointer = null;          // the finger or mouse button that went down on the pad
 let wantedDirection = null, sentDirection = null, steering = false;
 
 function setUpSteering() {
-    document.querySelectorAll(".joy-btn[data-dir]").forEach(button => {
-        const press = () => { heldPad = button.dataset.dir; steer(); };
-        const release = () => { if (heldPad === button.dataset.dir) { heldPad = null; steer(); } };
-        button.addEventListener("pointerdown", press);
-        ["pointerup", "pointerleave", "pointercancel", "blur"].forEach(type => button.addEventListener(type, release));
+    const pad = document.querySelector(".joystick-grid"), press = direction => { heldPad = direction; steer(); };
+    pad.querySelectorAll(".joy-btn[data-dir]").forEach(button => {
         button.addEventListener("keydown", e => {
             if (e.key !== "Enter" && e.key !== " ") return;
             e.preventDefault();
-            if (!e.repeat) press();
+            if (!e.repeat) press(button.dataset.dir);
         });
-        button.addEventListener("keyup", e => { if (e.key === "Enter" || e.key === " ") release(); });
+        button.addEventListener("keyup", e => { if (e.key === "Enter" || e.key === " ") press(null); });
+        button.addEventListener("blur", () => { if (padPointer === null) press(null); });
     });
+    // The pad follows the pointer from where it went down until it is let go, so it can slide from one button to the next.
+    pad.addEventListener("pointerdown", e => {
+        const direction = e.target.closest(".joy-btn")?.dataset.dir;
+        if (!direction || e.button || padPointer !== null) return;
+        padPointer = e.pointerId;
+        pad.setPointerCapture(e.pointerId);
+        press(direction);
+    });
+    pad.addEventListener("pointermove", e => {
+        if (e.pointerId !== padPointer) return;
+        const under = document.elementFromPoint(e.clientX, e.clientY), button = under?.closest(".joy-btn");
+        if (button) press(button.dataset.dir ?? null);
+        else if (!pad.contains(under)) press(null); // the gaps between the buttons change nothing
+    });
+    ["pointerup", "pointercancel", "lostpointercapture"].forEach(type => pad.addEventListener(type, e => {
+        if (e.pointerId !== padPointer) return;
+        padPointer = null;
+        press(null);
+    }));
     onClick("btn-joy-stop", () => { letGo(); return post("/api/joystick/stop"); });
     document.addEventListener("keyup", e => { if (heldKeys.delete(e.key.toLowerCase())) steer(); });
     window.addEventListener("blur", letGo);
@@ -810,7 +949,7 @@ function setUpSteering() {
 /** Let go of every key and button, as when the window loses focus and will not see them released. */
 function letGo() {
     heldKeys.clear();
-    heldPad = null;
+    heldPad = padPointer = null;
     steer();
 }
 
@@ -908,6 +1047,7 @@ function openDialog(id) {
 function obNext(page) {
     document.querySelectorAll(".ob-page").forEach(p => p.classList.toggle("hidden", p.id !== "ob-page-" + page));
     document.querySelectorAll(".ob-dot").forEach((d, i) => d.classList.toggle("active", i + 1 === page));
+    document.querySelector("#ob-page-" + page + " .btn-blue").focus();
 }
 function obSkip() { localStorage.setItem("ob_done", "1"); $("onboarding").close(); }
 function obDone() { if ($("ob-dismiss").checked) localStorage.setItem("ob_done", "1"); $("onboarding").close(); }

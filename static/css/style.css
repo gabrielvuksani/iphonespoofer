@@ -260,7 +260,10 @@ body {
 
 /* ── Coordinate display ─────────────────────────── */
 
-.coord-display { padding: 4px 0; margin-bottom: 4px; }
+.coord-display { margin-bottom: 4px; }
+.coord-display .meta-label { width: 48px; }
+.coord-display .meta-row { justify-content: flex-start; }
+.coord-glow.hint { font-family: var(--font); font-weight: 400; color: var(--text-tertiary); margin: 0; text-shadow: none; }
 .coord-glow {
     font-family: var(--mono); font-size: 12px;
     font-weight: 600; color: var(--text);
@@ -443,6 +446,8 @@ button.saved-pick { cursor: pointer; }
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 
+.saved-note { display: block; font-size: 11px; font-weight: 400; color: var(--text-tertiary); }
+
 .saved-coords {
     font-size: 11px; color: var(--text-tertiary);
     font-family: var(--mono); flex-shrink: 0;
@@ -511,12 +516,14 @@ button.saved-pick { cursor: pointer; }
 }
 
 .hint { font-size: 12px; color: var(--text-tertiary); margin-bottom: 4px; }
+.route-add { display: flex; align-items: center; }
 
 /* ── Joystick ────────────────────────────────────── */
 
 .joystick-grid {
     display: grid; grid-template-columns: repeat(3, 1fr);
     gap: 2px; max-width: 108px; margin: 4px auto;
+    touch-action: none; /* a finger steers here, it does not scroll */
 }
 
 .joy-btn {
@@ -617,11 +624,13 @@ body.light #schedule-time { color-scheme: light; }
     box-shadow: 0 0 0 2px var(--accent-glow);
 }
 
-.category-pills, .day-pills {
+.form-place { font-family: var(--mono); font-size: 12px; color: var(--text-secondary); margin-bottom: 6px; }
+
+.day-pills {
     display: flex; gap: 3px; margin-bottom: 6px;
 }
 
-.cat-pill, .day-pill {
+.day-pill {
     flex: 1; padding: 4px 0; text-align: center;
     background: var(--button);
     border: 1px solid var(--border);
@@ -630,7 +639,7 @@ body.light #schedule-time { color-scheme: light; }
     font-family: var(--font); cursor: pointer;
     transition: all 0.15s;
 }
-.cat-pill.active, .day-pill.active {
+.day-pill.active {
     background: var(--accent-bg);
     border-color: rgba(139, 92, 246, 0.25);
     color: var(--accent);
@@ -721,6 +730,13 @@ body.light #schedule-time { color-scheme: light; }
     0%, 100% { transform: scale(1); opacity: 0.6; }
     50% { transform: scale(1.8); opacity: 0; }
 }
+
+.pin-marker svg {
+    display: block;
+    fill: #8B5CF6; stroke: #fff; stroke-width: 1.5;
+    filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.5));
+}
+.pin-marker circle { fill: #fff; stroke: none; }
 
 /* ── Status Bar (bottom center) ─────────────────── */
 
@@ -848,7 +864,8 @@ kbd {
     font: inherit; font-size: 12px;
 }
 .device-option:hover { background: var(--surface-hover); }
-.device-option .mono { font-size: 11px; color: var(--text-tertiary); }
+.device-option .mono { font-size: 11px; color: var(--text-secondary); }
+.in-use { margin-left: auto; font-size: 11px; font-weight: 600; color: var(--accent); }
 
 /* ── Toasts ──────────────────────────────────────── */
 
@@ -876,6 +893,7 @@ kbd {
 .toast.success::before { content: ''; display: inline-block; vertical-align: middle; width: 5px; height: 5px; background: var(--green); border-radius: 50%; margin-right: 6px; box-shadow: 0 0 6px rgba(57,255,20,0.4); }
 .toast.error { border-color: rgba(255, 51, 102, 0.25); }
 .toast.error::before { content: ''; display: inline-block; vertical-align: middle; width: 5px; height: 5px; background: var(--red); border-radius: 50%; margin-right: 6px; box-shadow: 0 0 6px rgba(255,51,102,0.4); }
+.toast .hud-panel-close { margin-left: 8px; }
 .toast.out { animation: toastOut 0.2s ease forwards; }
 
 @keyframes toastIn {

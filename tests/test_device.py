@@ -96,6 +96,20 @@ def test_a_phone_that_returns_is_connected_again_and_gets_its_place(link):
     assert link.phones["fd00::9"].sent[0] == (40, -74)
 
 
+def test_a_phone_that_was_away_for_hours_goes_back_to_its_real_place(link, clock):
+    link.location._clock = clock
+    link.connect(udid="mine")
+    link.location.set_location(40, -74)
+    link.seen = {}
+    link.check()
+    clock.time += 9 * 3600
+    link.seen["mine"] = [{**USB, "address": "fd00::9"}]
+    link.check()
+    back = link.phones["fd00::9"]
+    assert link.info()["connected"] and back.sent == [] and back.cleared == 1
+    assert "away for a while" in link.location.status()["notices"][-1]["text"]
+
+
 def test_a_replug_between_two_looks_is_noticed(link):
     """The phone is listed both times, but at a new address, so the old connection is dead."""
     link.connect(udid="mine")
@@ -224,5 +238,52 @@ def test_a_password_refused_at_the_start_is_shown(link, monkeypatch):
     monkeypatch.setattr(tunnel_service, "ensure_tunnel", refused)
     monkeypatch.setattr(link._closed, "wait", lambda seconds: True)
     link._watch()
-    assert "admin prompt" in link.location.status()["problem"]["text"]
+    assert "admin prompt" in link.location.status()["notices"][-1]["text"]
     assert not link.info()["connecting"]
+    monkeypatch.setattr(tunnel_service, "ensure_tunnel", lambda: None)
+    link.location.report("Missed.")
+    link.connect(udid="mine")
+    assert [n["text"] for n in link.location.status()["notices"]] == ["Missed."], "it is solved, so it is not shown again"
+
+
+# ── How a phone is connected ───────────────────────────────────
+
+@pytest.mark.parametrize("name, expected", [
+    ("usbmux-00008110-001A2D3E4F5B801E-USB", "USB"),
+    ("usbmux-00008110-001A2D3E4F5B801E-Network", "WiFi"),
+    ("mobdev2-00008110-001A2D3E4F5B801E-192.168.1.7", "WiFi"),
+    ("fe80::1c3d:2fff:fe11:2233%en7", None),    # a cable's own network, or Wi-Fi: both are named like this
+    ("192.168.1.7", None),
+    ("usbmux-00008110-001A2D3E4F5B801E", None),
+    ("", None),
+])
+def test_the_connection_is_only_named_when_it_is_known(monkeypatch, name, expected):
+    import types
+
+    import device_manager
+
+    listed = {"mine": [{"interface": name, "tunnel-address": "fd00::1", "tunnel-port": 1}]}
+    monkeypatch.setattr(device_manager.http_requests, "get", lambda *a, **kw: types.SimpleNamespace(json=lambda: listed))
+    assert device_manager.DeviceManager._list_tunnels()[0]["type"] == expected
+
+
+UNKNOWN = {"type": None, "address": "fd00::4", "port": 4}
+
+
+@pytest.mark.parametrize("tunnels, wifi, expected", [
+    ([WIFI, UNKNOWN], False, UNKNOWN),
+    ([UNKNOWN, WIFI, USB], False, USB),
+    ([USB, UNKNOWN], True, UNKNOWN),
+    ([USB, UNKNOWN, WIFI], True, WIFI),
+    ([WIFI], False, WIFI),
+])
+def test_an_unknown_connection_comes_between_the_two(link, tunnels, wifi, expected):
+    link.seen = {"mine": tunnels}
+    assert link.connect(udid="mine", wifi=wifi)["connection_type"] == expected["type"]
+    assert list(link.phones) == [expected["address"]]
+
+
+def test_the_menu_lists_a_phone_whose_connection_is_unknown(link):
+    link.seen = {"mine": [UNKNOWN, WIFI], "yours": [UNKNOWN]}
+    assert link.devices.get_all_devices() == [
+        {"udid": "mine", "connection_types": ["WiFi"]}, {"udid": "yours", "connection_types": []}]

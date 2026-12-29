@@ -14,6 +14,8 @@ import gpx
 import location_service
 import main_app
 import storage
+from conftest import Phone
+from errors import Problem
 
 ROOT = Path(__file__).resolve().parent.parent
 OWN = {"Host": "127.0.0.1:8080"}
@@ -178,7 +180,7 @@ def test_a_wrong_place_saved_earlier_never_reaches_the_phone(connected, phone):
     storage.schedules.save({"id": "1", "name": "Old", "lat": 91, "lon": 0, "time": "08:00", "days": ["mon"]})
     app.run_schedules(datetime(2026, 12, 28, 8, 0))
     assert phone.sent == []
-    assert "Old" in connected.get("/api/status").json["problem"]["text"]
+    assert "Old" in connected.get("/api/status").json["notices"][-1]["text"]
 
 
 @pytest.mark.parametrize("body", [[1], "text", None, {"name": 5}, {"waypoints": 7}])
@@ -264,10 +266,125 @@ def test_a_schedule_runs_only_on_its_day_and_ends_a_route(connected, phone):
     assert state["moving"] is None and state["location"] == {"lat": 10, "lon": 20}
 
 
+MONDAY_8 = datetime(2026, 12, 28, 8, 0)
+AT_8 = {"name": "Work", "lat": 10, "lon": 20, "time": "08:00", "days": ["mon"]}
+
+
+@pytest.fixture
+def in_use(connected, monkeypatch):
+    """Says which phone is connected, and connects another stand-in when told."""
+    def use(udid, phone=None):
+        monkeypatch.setattr(app.connection.devices, "tunnel", {"udid": udid, "type": "USB"} if udid else None)
+        if phone:
+            app.connection.location.attach(phone, app.connection.devices.bridge, udid)
+
+    use("mine")
+    return use
+
+
+def notices(client):
+    return [n["text"] for n in client.get("/api/status").json["notices"]]
+
+
+def test_a_schedule_only_moves_the_phone_it_was_made_for(connected, phone, in_use):
+    connected.post("/api/schedules", json=AT_8)
+    assert connected.get("/api/schedules").json[0]["phone"] == "mine"
+    yours = Phone()
+    in_use("yours", yours)
+    connected.post("/api/location/set", json={"lat": 1, "lon": 1})
+    connected.post("/api/route/start", json={"waypoints": [{"lat": 1, "lng": 1}, {"lat": 2, "lng": 1}], "speed": 5})
+    app.run_schedules(MONDAY_8)
+    assert (10, 20) not in yours.sent
+    assert connected.get("/api/status").json["moving"] == "route", "the other phone goes on with what it was doing"
+    assert notices(connected) == ['The schedule "Work" did not run. It is for another iPhone.']
+    in_use("mine", phone)
+    app.run_schedules(MONDAY_8)
+    assert phone.sent[0] == (10, 20)
+
+
+def test_a_phone_switched_at_the_last_moment_is_not_moved(connected, in_use, monkeypatch):
+    """The phone is switched between the first look and the move."""
+    location, yours = app.connection.location, Phone()
+    real = location._arrive
+
+    def switch_first(kind):
+        monkeypatch.setattr(location, "_arrive", real)
+        in_use("yours", yours)
+        return real(kind)
+
+    monkeypatch.setattr(location, "_arrive", switch_first)
+    with pytest.raises(Problem, match="another iPhone"):
+        location.set_location(10, 20, phone="mine")
+    assert yours.sent == []
+
+
+@pytest.mark.parametrize("made", ["with no phone connected", "by an older version"])
+def test_a_schedule_without_a_phone_follows_the_one_in_use(connected, in_use, made):
+    if made == "by an older version":
+        storage.schedules.save({"id": "1", **AT_8})
+    else:
+        in_use(None)
+        connected.post("/api/schedules", json=AT_8)
+        assert connected.get("/api/schedules").json[0]["phone"] is None
+    yours = Phone()
+    in_use("yours", yours)
+    app.run_schedules(MONDAY_8)
+    assert yours.sent[0] == (10, 20) and notices(connected) == []
+
+
+def test_two_schedules_that_do_not_run_are_both_told(connected, in_use):
+    for name in ("Work", "Gym"):
+        connected.post("/api/schedules", json={**AT_8, "name": name})
+    in_use("yours", Phone())
+    app.run_schedules(MONDAY_8)
+    assert len(notices(connected)) == 2
+
+
+@pytest.mark.parametrize("last, now, missed", [
+    ((28, 7, 59), (28, 8, 0), []),                          # nothing slept
+    ((28, 7, 59), (28, 8, 1), ["Work"]),
+    ((28, 7, 0), (28, 12, 0), ["Work", "Lunch"]),
+    ((28, 8, 0), (28, 9, 0), []),                           # it ran before the computer slept
+    ((27, 22, 0), (28, 8, 0), []),                          # it woke just in time
+    ((27, 22, 0), (29, 9, 0), ["Work", "Lunch"]),           # once each, however long it slept
+    ((28, 12, 0), (30, 9, 0), []),                          # another day
+    ((28, 9, 0), (28, 8, 0), []),                           # the clock was set back
+])
+def test_a_schedule_missed_while_asleep_is_told_and_does_not_run_late(connected, phone, last, now, missed):
+    for name, at in (("Work", "08:00"), ("Lunch", "11:30")):
+        connected.post("/api/schedules", json={**AT_8, "name": name, "time": at})
+    storage.schedules.save({"id": "off", **AT_8, "name": "Off", "enabled": False})
+    app.tell_missed_schedules(datetime(2026, 12, *last), datetime(2026, 12, *now))
+    said = notices(connected)
+    assert len(said) == (1 if missed else 0) and all(f'"{name}"' in said[0] for name in missed)
+    assert phone.sent == []
+
+
 def test_a_schedule_switched_off_earlier_stays_off(connected, phone):
     storage.schedules.save({"id": "1", "name": "Off", "lat": 1, "lon": 2, "time": "08:00", "days": ["mon"], "enabled": False})
     app.run_schedules(datetime(2026, 12, 28, 8, 0))
     assert phone.sent == []
+
+
+def test_a_running_route_can_be_asked_for(connected):
+    assert connected.get("/api/route").status_code == 400
+    started = connected.post("/api/route/start", json={"waypoints": [{"lat": 1, "lng": 1}, {"lat": 2, "lng": 1}], "speed": 5}).json
+    assert connected.get("/api/route").json == started
+    assert connected.get("/api/status").json["route"]["id"] == started["id"]
+
+
+def test_a_circle_is_walked_as_it_is_drawn(connected, monkeypatch):
+    monkeypatch.setattr(location_service, "find_roads", lambda points: pytest.fail("a circle needs no roads"))
+    circle = connected.post("/api/route/circular", json={"lat": 40, "lon": -74, "radius": 200}).json
+    started = connected.post("/api/route/start", json={**circle, "speed": 5}).json
+    assert started["distance_km"] == pytest.approx(1.25, abs=0.01)
+
+
+@pytest.mark.parametrize("distance", [None, 0, "far"])
+def test_a_route_that_was_not_measured_has_no_distance(client, distance):
+    client.post("/api/routes", json={"name": "Park", "waypoints": [{"lat": 1, "lng": 2}, {"lat": 3, "lng": 4}], "speed": 9,
+                                     "mode": "loop", "distance_km": distance})
+    assert client.get("/api/routes").json[0]["distance_km"] is None
 
 
 def test_a_circle_needs_no_phone_and_a_real_radius(client):

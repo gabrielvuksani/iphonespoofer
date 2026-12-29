@@ -56,7 +56,7 @@ class Connection:
         try:
             self.connect(retries=5)
         except TunnelError as e:
-            self.location.report(str(e))
+            self.location.report(str(e), until_connected=True)
         except Problem as e:
             print(f"[*] Not connected yet: {e}")
         finally:

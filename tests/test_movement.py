@@ -112,6 +112,172 @@ def test_a_reset_that_failed_is_finished_when_the_phone_is_back(service, phone, 
     assert service.get_current() is None
 
 
+def test_a_place_on_its_way_cannot_undo_a_reset_that_fails(service, phone, bridge, clock):
+    """Warp is still being sent when Reset is pressed, and then the clear gets no answer."""
+    sending, answer = threading.Event(), threading.Event()
+    real = phone.set
+
+    async def slow(lat, lon):
+        import asyncio
+
+        sending.set()
+        await asyncio.get_running_loop().run_in_executor(None, answer.wait, 5)
+        await real(lat, lon)
+        phone.broken = True
+
+    phone.set = slow
+    warp = threading.Thread(target=service.set_location, args=PARIS)
+    warp.start()
+    sending.wait(5)
+    refused = []
+
+    def reset():
+        try:
+            service.clear_location()
+        except PhoneError:
+            refused.append(1)
+
+    asking = threading.Thread(target=reset)
+    asking.start()
+    while service._newest.kind != "reset":
+        time.sleep(0.001)
+    answer.set()
+    warp.join(5)
+    asking.join(5)
+    assert refused == [1]
+    phone.set, phone.broken = real, False
+    count = len(phone.sent)
+    clock.run(service, 60)
+    assert len(phone.sent) == count, "the place is not put back after someone asked for it to go"
+    back = Phone()
+    service.attach(back, bridge, "mine")
+    assert back.sent == [] and back.cleared == 1
+
+
+def test_a_place_chosen_after_a_failed_reset_is_kept(service, phone, bridge):
+    service.set_location(*HOME)
+    phone.broken = True
+    with pytest.raises(PhoneError):
+        service.clear_location()
+    phone.broken = False
+    service.set_location(*PARIS)
+    back = Phone()
+    service.attach(back, bridge, "mine")
+    assert back.sent[0] == PARIS and back.cleared == 0
+
+
+def test_a_reset_that_was_overtaken_leaves_nothing_behind(service, phone, bridge):
+    service.set_location(*HOME)
+    outcome = []
+
+    def reset():
+        try:
+            service.clear_location()
+        except Superseded:
+            outcome.append("skipped")
+
+    with service._lock:
+        late = threading.Thread(target=reset)
+        late.start()
+        while service._newest.kind != "reset":
+            time.sleep(0.001)
+        service._arrive("route")  # newer, and its directions then fail
+    late.join(5)
+    assert outcome == ["skipped"]
+    back = Phone()
+    service.attach(back, bridge, "mine")
+    assert back.sent[0] == HOME and back.cleared == 0
+
+
+def test_a_reset_without_the_phone_is_kept_for_its_return(service, bridge, clock):
+    service.set_location(*HOME)
+    service.set_location(*PARIS)
+    service.detach()
+    with pytest.raises(NoPhone, match="as soon as it is"):
+        service.clear_location()
+    state = service.status()
+    assert state["location"] is None and state["undo"] is None
+    back = Phone()
+    service.attach(back, bridge, "mine")
+    clock.run(service, 30)
+    assert back.sent == [] and back.cleared == 1
+    service.attach(again := Phone(), bridge, "mine")
+    assert again.sent == [] and again.cleared == 0, "done once is done"
+
+
+def test_a_reset_before_any_phone_was_used_asks_for_one(clock):
+    with pytest.raises(NoPhone, match="Plug it in"):
+        location_service.LocationService(clock).clear_location()
+
+
+# ── Away for a short or a long while ───────────────────────────
+
+@pytest.mark.parametrize("minutes, back_at_place", [(9, True), (11, False)])
+def test_a_place_is_given_back_only_after_a_short_absence(service, bridge, clock, minutes, back_at_place):
+    service.set_location(*PARIS)
+    clock.run(service, 30)
+    service.detach()
+    clock.run(service, minutes * 60)
+    service.detach()  # connecting again lets go once more first, which must not restart the count
+    back = Phone()
+    service.attach(back, bridge, "mine")
+    clock.run(service, 30)
+    said = [n["text"] for n in service.status()["notices"]]
+    if back_at_place:
+        assert back.sent[0] == PARIS and back.cleared == 0 and said == []
+    else:
+        assert back.sent == [] and back.cleared == 1
+        assert service.get_current() is None
+        assert said == ["Your iPhone was away for a while, so it is back at its real location."]
+
+
+def test_a_night_asleep_counts_as_an_absence(service, bridge, clock):
+    """The computer slept, so nothing noticed the phone leave until it was already back."""
+    service.set_location(*PARIS)
+    clock.run(service, 30)
+    with service._lock:         # asleep: nothing runs, but the time passes
+        clock.time += 9 * 3600
+        service._simulator.broken = True
+    clock.run(service, 3)
+    service.detach()
+    back = Phone()
+    service.attach(back, bridge, "mine")
+    assert back.sent == [] and back.cleared == 1
+
+
+def test_the_clock_goes_on_while_the_computer_sleeps():
+    """On a Mac Python's usual clock stands still then."""
+    if hasattr(time, "CLOCK_MONOTONIC"):
+        assert abs(location_service.Clock.now() - time.clock_gettime(time.CLOCK_MONOTONIC)) < 1
+
+
+def test_a_long_pause_is_not_an_absence(service, bridge, clock):
+    service.start_route(STREET, 5)
+    clock.run(service, 5)
+    service.pause_route(True)
+    clock.run(service, 20 * 60)
+    here = service.get_current()
+    service.detach()
+    back = Phone()
+    service.attach(back, bridge, "mine")
+    assert back.sent[0] == tuple(here.values()) and back.cleared == 0
+
+
+def test_a_long_absence_is_told_once_the_phone_really_went_back(service, bridge, clock):
+    service.set_location(*PARIS)
+    service.detach()
+    clock.run(service, 3600)
+    deaf = Phone()
+    deaf.broken = True
+    with pytest.raises(PhoneError):
+        service.attach(deaf, bridge, "mine")
+    service.detach()
+    assert service.status()["notices"] == []
+    back = Phone()
+    service.attach(back, bridge, "mine")
+    assert back.sent == [] and back.cleared == 1 and len(service.status()["notices"]) == 1
+
+
 @pytest.mark.parametrize("lat, lon", [(91, 0), (float("nan"), 0), (0, float("inf"))])
 def test_a_wrong_place_never_reaches_the_phone(service, phone, lat, lon):
     for go in (service.set_location, lambda a, b: service.start_wander(a, b, 100, 5),
@@ -304,7 +470,7 @@ def test_a_movement_stops_when_the_phone_stops_answering(service, phone, clock, 
     clock.run(service, 60)
     state = service.status()
     assert state["moving"] is None
-    assert "stopped answering" in state["problem"]["text"]
+    assert "stopped answering" in state["notices"][-1]["text"]
     assert state["location"] == last
     if kind == "route":
         assert not state["route"]["completed"] and state["route"]["progress_pct"] < 5
@@ -314,9 +480,9 @@ def test_a_place_that_can_no_longer_be_held_says_so(service, phone, clock):
     service.set_location(*HOME)
     phone.broken = True
     clock.run(service, 10)
-    assert service.status()["problem"] is None
+    assert service.status()["notices"] == []
     clock.run(service, 10)
-    assert "Press Warp" in service.status()["problem"]["text"]
+    assert "Press Warp" in service.status()["notices"][-1]["text"]
 
 
 def test_an_undo_with_nothing_to_undo_leaves_a_route_running(service):
@@ -350,7 +516,7 @@ def test_one_missed_answer_does_not_stop_a_route(service, phone, clock):
     clock.run(service, 2)
     phone.broken = False
     clock.run(service, 10)
-    assert moving_now(service) == "route" and service.status()["problem"] is None
+    assert moving_now(service) == "route" and service.status()["notices"] == []
 
 
 def test_nothing_is_sent_without_a_phone(service, phone):
@@ -403,20 +569,6 @@ def test_directions_for_one_phone_never_move_another(service, bridge, monkeypatc
 
 
 # ── Speed, distance and staying inside the circle ──────────────
-
-def walk(service, clock, phone, seconds):
-    """Places sent, with the time each one was sent."""
-    track = []
-    real = phone.set
-
-    async def note(lat, lon):
-        await real(lat, lon)
-        track.append((clock.now(), (lat, lon)))
-
-    phone.set = note
-    clock.run(service, seconds)
-    return track
-
 
 @pytest.mark.parametrize("speed", [5, 40])
 @pytest.mark.parametrize("points", [
@@ -502,8 +654,129 @@ def test_a_recorded_track_is_followed_as_it_is(service, phone, clock, monkeypatc
     points = [{"lat": 40 + n / 100000, "lng": -74.0} for n in range(1000)]
     assert service.start_route(points, 40, track=True)["distance_km"] == pytest.approx(1.11, abs=0.01)
     clock.run(service, 5)
-    service.start_route(points, 40)
-    assert moving_now(service) == "route", "more stops than the road service takes are a path too"
+    assert moving_now(service) == "route"
+
+
+@pytest.mark.parametrize("count, mode, limit", [(101, "once", 100), (100, "loop", 99), (101, "pingpong", 100)])
+def test_too_many_stops_are_refused_before_anything_changes(service, phone, clock, monkeypatch, count, mode, limit):
+    """Length is no proof of a recorded track. Without roads the phone would cross whatever lies between."""
+    service.start_route(STREET, 5)
+    monkeypatch.setattr(location_service, "find_roads", lambda points: pytest.fail("asked for too many"))
+    points = [{"lat": 40 + n / 1000, "lng": -74.0} for n in range(count)]
+    with pytest.raises(Problem, match=f"{count} points.* {limit}"):
+        service.start_route(points, 5, mode=mode)
+    clock.run(service, 5)
+    assert moving_now(service) == "route"
+
+
+@pytest.mark.parametrize("count, mode", [(100, "once"), (99, "loop")])
+def test_as_many_stops_as_roads_can_take_are_fine(service, count, mode):
+    service.start_route([{"lat": 40 + n / 1000, "lng": -74.0} for n in range(count)], 5, mode=mode)
+    assert moving_now(service) == "route"
+
+
+# ── Starting and finishing a route ─────────────────────────────
+
+FAR = [{"lat": PARIS[0], "lng": PARIS[1]}, {"lat": PARIS[0] + 0.01, "lng": PARIS[1]}]
+
+
+def test_starting_a_route_far_away_is_a_jump_like_warp(service, phone, clock):
+    service.set_location(*HOME)
+    service.start_route(FAR, 5)
+    state = service.status()
+    assert state["cooldown"]["total_seconds"] == 7200
+    assert state["undo"] == {"lat": HOME[0], "lon": HOME[1]}
+    clock.run(service, 3)
+    assert phone.sent.count(PARIS) == 1
+    service.undo()
+    assert service.get_current() == {"lat": HOME[0], "lon": HOME[1]} and moving_now(service) is None
+
+
+def test_starting_a_route_nearby_leaves_a_longer_wait_running(service, clock):
+    service.set_location(*HOME)
+    service.set_location(*PARIS)
+    clock.run(service, 60)
+    service.start_route([{"lat": PARIS[0] + 0.001, "lng": PARIS[1]}, FAR[1]], 5)
+    assert service.status()["undo"] == {"lat": PARIS[0], "lon": PARIS[1]}
+    assert service.status()["cooldown"]["remaining_seconds"] == 7140
+
+
+def test_a_route_the_phone_refuses_does_not_start(service, phone, clock):
+    service.set_location(*HOME)
+    phone.broken = True
+    with pytest.raises(PhoneError):
+        service.start_route(FAR, 5)
+    phone.broken = False
+    clock.run(service, 10)
+    assert moving_now(service) is None and near(phone.sent[-1], HOME)
+    assert service.status()["undo"] is None
+
+
+@pytest.mark.parametrize("mode", ["loop", "pingpong"])
+def test_no_place_is_sent_twice_where_a_lap_ends(service, phone, clock, mode):
+    service.start_route(STREET[:1] + [{"lat": 40.001, "lng": -74.0}], 40, mode=mode)
+    clock.run(service, 120)
+    assert all(a != b for a, b in zip(phone.sent, phone.sent[1:]))
+
+
+SHORT = [{"lat": 0, "lng": 0}, {"lat": 0, "lng": 0.00019}]  # 21 m
+
+
+def refuse(phone, place, times):
+    """The phone does not take this one place, this many times."""
+    real, left = phone.set, [times]
+
+    async def choosy(lat, lon):
+        if left[0] and (lat, lon) == place:
+            left[0] -= 1
+            raise OSError("not now")
+        await real(lat, lon)
+
+    phone.set = choosy
+
+
+def test_a_route_is_only_finished_when_the_phone_took_its_last_place(service, phone, clock):
+    refuse(phone, (0, 0.00019), 1000)
+    service.start_route(SHORT, 40, track=True)
+    clock.run(service, 20)
+    state = service.status()
+    assert state["moving"] is None and not state["route"]["completed"]
+    assert state["route"]["progress_pct"] < 100
+    assert "so the route stopped" in state["notices"][-1]["text"]
+
+
+def test_a_last_place_that_is_taken_at_the_second_try_finishes_the_route(service, phone, clock):
+    refuse(phone, (0, 0.00019), 2)
+    service.start_route(SHORT, 40, track=True)
+    clock.run(service, 20)
+    state = service.status()
+    assert state["route"]["completed"] and state["route"]["progress_pct"] == 100
+    assert state["location"] == {"lat": 0, "lon": 0.00019} and state["notices"] == []
+
+
+def test_a_place_that_was_missed_is_not_skipped(service, phone, clock):
+    service.start_route(STREET, 40)
+    clock.run(service, 5)
+    phone.broken = True
+    clock.run(service, 2)
+    phone.broken = False
+    clock.run(service, 5)
+    assert max(geo.distance(a, b) for a, b in zip(phone.sent, phone.sent[1:])) < 12
+
+
+def test_the_running_route_can_be_drawn_again(service, clock):
+    """A page that was opened again asks what the phone is following."""
+    with pytest.raises(Problem):
+        service.running_route()
+    started = service.start_route(STREET, 5, mode="loop")
+    assert service.running_route() == started
+    assert started["id"] == service.status()["route"]["id"]
+    assert started["waypoints"] == STREET and not started["track"]
+    assert len(started["path"]) == 3
+    assert service.start_route(STREET, 5, track=True)["id"] != started["id"]
+    service.stop("route")
+    with pytest.raises(Problem):
+        service.running_route()
 
 
 def test_wander_stays_in_its_circle(service, phone, clock):

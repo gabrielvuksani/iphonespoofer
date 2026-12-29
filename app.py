@@ -6,7 +6,7 @@ import sys
 import threading
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import requests as http_requests
 from flask import Flask, jsonify, render_template, request
@@ -241,6 +241,7 @@ def _parse_nominatim(data):
             continue
     return results
 
+
 @app.route("/api/search")
 def api_search():
     """Photon answers while someone types. Nominatim's rules forbid that, so it is asked only on Enter, if Photon found nothing."""
@@ -270,6 +271,12 @@ def api_search():
 
 
 # ── Route API ──────────────────────────────────────────────────
+
+@app.route("/api/route")
+def api_route():
+    """The route the phone is following, for a page that was opened later."""
+    return jsonify(connection.location.running_route())
+
 
 @app.route("/api/route/start", methods=["POST"])
 def api_route_start():
@@ -303,7 +310,7 @@ def api_route_circular():
     data = _body()
     center = geo.check_place(data.get("lat"), data.get("lon"))
     points = geo.circle(center, geo.check_above_zero(data.get("radius"), "radius"))
-    return jsonify({"waypoints": [{"lat": lat, "lng": lon} for lat, lon in points]})
+    return jsonify({"waypoints": [{"lat": lat, "lng": lon} for lat, lon in points], "track": True})
 
 
 # ── Wander API ─────────────────────────────────────────────────
@@ -391,7 +398,7 @@ def api_routes_save():
         "track": bool(data.get("track")),
         "speed": geo.check_above_zero(data.get("speed"), "speed"),
         "mode": _mode(data.get("mode")),
-        "distance_km": distance if isinstance(distance, (int, float)) else None,
+        "distance_km": distance if isinstance(distance, (int, float)) and distance > 0 else None,
         "created": _now(),
     }, first=True)
     return jsonify({})
@@ -447,6 +454,7 @@ def api_schedules_list():
 
 @app.route("/api/schedules", methods=["POST"])
 def api_schedules_create():
+    """It moves the phone that is connected now. Made without one, it moves whichever is in use when its time comes."""
     data = _body()
     name, place = _name(data), _place(data)
     try:
@@ -457,7 +465,8 @@ def api_schedules_create():
     days = [day for day in DAYS if isinstance(chosen, list) and day in chosen]
     if not days:
         raise Problem("Pick a day.")
-    storage.schedules.save({"id": uuid.uuid4().hex, "name": name, **place, "time": at, "days": days})
+    storage.schedules.save({"id": uuid.uuid4().hex, "name": name, **place, "time": at, "days": days,
+                            "phone": connection.info()["udid"]})
     return jsonify({})
 
 
@@ -469,28 +478,48 @@ def api_schedules_delete(schedule_id):
 
 # ── Running schedules ──────────────────────────────────────────
 
+def _is_due(s, at):
+    return s.get("time") == at.strftime("%H:%M") and DAYS[at.weekday()] in (s.get("days") or []) and s.get("enabled", True)
+
+
 def run_schedules(now):
     """Set the place of every schedule due in this minute."""
     for s in storage.schedules.read():
-        due = s.get("time") == now.strftime("%H:%M") and DAYS[now.weekday()] in (s.get("days") or [])
-        if not due or not s.get("enabled", True):
+        if not _is_due(s, now):
             continue
         try:
-            connection.location.set_location(s.get("lat"), s.get("lon"))
+            connection.location.set_location(s.get("lat"), s.get("lon"), phone=s.get("phone"))
         except Problem as e:
             connection.location.report(f"The schedule \"{s.get('name')}\" did not run. {e}")
 
 
+def tell_missed_schedules(last, now):
+    """Tell about the schedules whose time passed between these two minutes. They do not run late."""
+    missed = []
+    for s in storage.schedules.read():
+        try:
+            at = datetime.strptime(str(s.get("time")), "%H:%M").time()
+        except ValueError:
+            continue
+        days = (datetime.combine(last.date() + timedelta(n), at) for n in range((now.date() - last.date()).days + 1))
+        if any(last < day < now and _is_due(s, day) for day in days):
+            missed.append(f"\"{s.get('name')}\" ({s['time']})")
+    if missed:
+        connection.location.report("Missed while the computer was asleep: " + ", ".join(missed) + ".", "warning")
+
+
 def _schedule_loop():
-    last_minute = None
+    last = None
     while True:
-        now = datetime.now()
-        if (now.hour, now.minute) != last_minute:
-            last_minute = (now.hour, now.minute)
+        now = datetime.now().replace(second=0, microsecond=0)
+        if now != last:
             try:
+                if last:
+                    tell_missed_schedules(last, now)
                 run_schedules(now)
             except StorageError as e:
                 print(f"[!] {e}")
+            last = now
         time.sleep(30)
 
 

@@ -7,6 +7,7 @@ import time
 
 import requests as http_requests
 from pymobiledevice3.remote.remote_service_discovery import RemoteServiceDiscoveryService
+from pymobiledevice3.services.dvt.instruments.device_info import DeviceInfoService
 from pymobiledevice3.services.dvt.instruments.dvt_provider import DvtProvider
 from pymobiledevice3.services.dvt.instruments.location_simulation import LocationSimulation
 
@@ -14,6 +15,15 @@ import tunnel_service
 from errors import NoPhone
 
 FAILED_LOOKS_ALLOWED = 2    # in a row, before a silent tunnel counts as gone
+
+
+def connection_type(interface):
+    """USB or WiFi, or None when the tunnel's name for the connection does not say. A plain address can be either."""
+    if interface.startswith("mobdev2-") or interface.startswith("usbmux-") and interface.endswith("-Network"):
+        return "WiFi"
+    if interface.startswith("usbmux-") and interface.endswith("-USB"):
+        return "USB"
+    return None
 
 
 class AsyncBridge:
@@ -37,6 +47,16 @@ class AsyncBridge:
             raise
 
 
+class Simulator(LocationSimulation):
+    """The library's simulator, with a clear that fails when the phone did not get it."""
+
+    async def clear(self):
+        """The library asks for no answer here, so over a dead link it would look done. The phone does answer when
+        asked to open a channel, and it gets everything on this connection in order. So its answer means it got the clear."""
+        await super().clear()
+        await self.dtx.open_channel(DeviceInfoService)
+
+
 class DeviceManager:
     def __init__(self):
         self.bridge = AsyncBridge()
@@ -52,12 +72,12 @@ class DeviceManager:
 
     @staticmethod
     def _list_tunnels(timeout=3):
-        """Every phone the tunnel can see right now, as {udid, type, address, port}."""
+        """Every way the tunnel can reach a phone right now, as {udid, type, address, port}."""
         data = http_requests.get(tunnel_service.TUNNELD_URL, timeout=timeout).json()
         return [
             {
                 "udid": udid,
-                "type": "USB" if "USB" in entry.get("interface", "") else "WiFi",
+                "type": connection_type(entry.get("interface", "")),
                 "address": entry["tunnel-address"],
                 "port": entry["tunnel-port"],
             }
@@ -77,7 +97,7 @@ class DeviceManager:
 
     def _find_tunnel(self, prefer_wifi, udid, retries, delay=2):
         """Wait for a phone. Picks the one asked for, over the preferred connection if it has it."""
-        wanted = "WiFi" if prefer_wifi else "USB"
+        order = ("WiFi", None, "USB") if prefer_wifi else ("USB", None, "WiFi")
         others = False
         for attempt in range(retries):
             if attempt:
@@ -89,7 +109,7 @@ class DeviceManager:
                 continue
             found = [t for t in tunnels if udid in (None, t["udid"])]
             if found:
-                return next((t for t in found if t["type"] == wanted), found[0])
+                return min(found, key=lambda t: order.index(t["type"]))
             others = bool(tunnels)
             print(f"  [{attempt + 1}/{retries}] No iPhone found yet")
         if others:
@@ -100,11 +120,11 @@ class DeviceManager:
         )
 
     def get_all_devices(self):
-        """Each phone once, with the ways it can be reached."""
+        """Each phone once, with the ways it can be reached as far as they are known."""
         devices = {}
         for t in self.look() or []:
             devices.setdefault(t["udid"], set()).add(t["type"])
-        return [{"udid": udid, "connection_types": sorted(types)} for udid, types in devices.items()]
+        return [{"udid": udid, "connection_types": sorted(types - {None})} for udid, types in devices.items()]
 
     # ── Connecting ─────────────────────────────────────────
 
@@ -122,7 +142,7 @@ class DeviceManager:
         self._provider = DvtProvider(self._rsd)
         await self._provider.connect()
 
-        self.simulator = LocationSimulation(self._provider)
+        self.simulator = Simulator(self._provider)
         await self.simulator.connect()
 
     def connect(self, prefer_wifi=False, udid=None, retries=10):
@@ -139,7 +159,7 @@ class DeviceManager:
             raise NoPhone("The iPhone was found but did not connect. Unlock it, check that Developer Mode is on, and try again.") from e
         self.tunnel = tunnel
         self.wanted = tunnel["udid"]
-        print(f"[+] Connected over {tunnel['type']}")
+        print(f"[+] Connected over {tunnel['type'] or 'an unknown connection'}")
 
     def disconnect(self):
         self.tunnel = self.simulator = None
