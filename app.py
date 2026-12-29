@@ -8,15 +8,15 @@ import time
 import uuid
 from datetime import datetime, timedelta
 
-import requests as http_requests
 from flask import Flask, jsonify, render_template, request
 from werkzeug.serving import make_server
 
 import geo
 import gpx
+import outside
 import storage
 from connection import Connection
-from errors import LookupFailed, Problem, StorageError
+from errors import Problem, StorageError
 from location_service import ROUTE_MODES
 
 PORT = 8080
@@ -25,29 +25,6 @@ DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 app = Flask(__name__)
 connection = Connection()
 save_file = None    # set by the app's own window: asks where to save, and says whether it did
-
-
-class Pace:
-    """Keeps the requests to one service at least this many seconds apart, also when they come side by side."""
-
-    def __init__(self, gap):
-        self._gap = gap
-        self._free = 0
-        self._lock = threading.Lock()
-
-    def next_turn(self):
-        with self._lock:
-            turn = max(time.monotonic(), self._free)
-            self._free = turn + self._gap
-            return turn
-
-    def wait(self):
-        turn = self.next_turn()
-        time.sleep(max(0, turn - time.monotonic()))
-
-
-photon = Pace(0.3)
-nominatim = Pace(1)     # its rules allow one a second
 
 
 @app.before_request
@@ -132,8 +109,7 @@ def api_default_location():
         ("https://ipwho.is/", lambda data: (data["latitude"], data["longitude"])),
     ):
         try:
-            data = http_requests.get(url, headers={"User-Agent": "iPhoneSpoofer/1.0"}, timeout=3).json()
-            lat, lon = geo.check_place(*read(data))
+            lat, lon = geo.check_place(*read(outside.get(url, timeout=3).json()))
             return jsonify({"lat": lat, "lon": lon})
         except Exception as e:
             print(f"[!] No location from {url}: {e!r}")
@@ -228,46 +204,15 @@ def _parse_photon(data):
     return results
 
 
-def _parse_nominatim(data):
-    results = []
-    for r in data:
-        try:
-            results.append({
-                "display_name": r["display_name"],
-                "lat": float(r["lat"]), "lon": float(r["lon"]),
-                "type": r.get("type", ""),
-            })
-        except (KeyError, ValueError):
-            continue
-    return results
-
-
 @app.route("/api/search")
 def api_search():
-    """Photon answers while someone types. Nominatim's rules forbid that, so it is asked only on Enter, if Photon found nothing."""
     query = request.args.get("q", "").strip()
     if not query:
         return jsonify([])
-
-    services = [(photon, "https://photon.komoot.io/api/", {"q": query, "limit": 15}, _parse_photon)]
-    if request.args.get("enter"):
-        services.append((nominatim, "https://nominatim.openstreetmap.org/search",
-                         {"q": query, "format": "json", "limit": 10, "addressdetails": 0}, _parse_nominatim))
-
-    results, answered = [], False
-    for pace, url, params, parse in services:
-        pace.wait()
-        try:
-            answer = http_requests.get(url, params=params, headers={"User-Agent": "iPhoneSpoofer/1.0"}, timeout=5)
-            results = parse(answer.json())
-            answered = True
-            if results:
-                break
-        except Exception as e:
-            print(f"[!] Search failed: {e!r}")
-    if not answered:
-        raise LookupFailed("Search did not answer. Check your internet connection and try again.")
-    return jsonify(_dedup_results(results)[:12])
+    found = outside.photon.ask(params={"q": query, "limit": 15})
+    if not isinstance(found.get("features"), list):
+        raise outside.photon.trouble()
+    return jsonify(_dedup_results(_parse_photon(found))[:12])
 
 
 # ── Route API ──────────────────────────────────────────────────

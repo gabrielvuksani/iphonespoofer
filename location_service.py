@@ -9,9 +9,8 @@ from bisect import bisect_right
 from contextlib import contextmanager
 from itertools import accumulate, count
 
-import requests as http_requests
-
 import geo
+import outside
 from errors import LookupFailed, NoPhone, PhoneError, Problem, Superseded
 
 # (distance in km, typical wait in seconds) after a jump
@@ -62,16 +61,13 @@ def cooldown_seconds(km):
 def find_roads(points):
     """A path along real roads through the points."""
     stops = ";".join(f"{lon:.6f},{lat:.6f}" for lat, lon in points)
-    try:
-        data = http_requests.get(
-            f"https://router.project-osrm.org/route/v1/driving/{stops}", timeout=15,
-            params={"geometries": "geojson", "overview": "full", "radiuses": ";".join([str(ROAD_WITHIN)] * len(points))},
-        ).json()
-    except (http_requests.RequestException, ValueError):
-        raise LookupFailed("Could not get directions. Check your internet connection and try again.") from None
-    if data.get("code") != "Ok" or not data.get("routes"):
+    found = outside.osrm.ask(stops, timeout=15, params={
+        "geometries": "geojson", "overview": "full", "radiuses": ";".join([str(ROAD_WITHIN)] * len(points))})
+    if found.get("code") in ("NoSegment", "NoRoute"):
         raise LookupFailed("No road goes through those points. Move them closer to a road and try again.")
-    return [(lat, lon) for lon, lat in data["routes"][0]["geometry"]["coordinates"]]
+    if found.get("code") != "Ok":
+        raise outside.osrm.trouble()
+    return [(lat, lon) for lon, lat in found["routes"][0]["geometry"]["coordinates"]]
 
 
 class Movement:

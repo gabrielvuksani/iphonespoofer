@@ -3,16 +3,19 @@ import os
 import re
 import threading
 import time
+import types
 from datetime import datetime
 from pathlib import Path
 
 import pytest
+import requests
 
 import app
 import geo
 import gpx
 import location_service
 import main_app
+import outside
 import storage
 import tunnel_service
 from conftest import Phone
@@ -483,60 +486,66 @@ def test_a_cancelled_or_failed_export_is_not_called_saved(client, tmp_path, monk
 
 # ── Search ─────────────────────────────────────────────────────
 
+def answer(data, status=200):
+    """What a service sends back. Text stands for a page that is not data."""
+    reply = requests.Response()
+    reply.status_code = status
+    reply._content = (data if isinstance(data, str) else json.dumps(data)).encode()
+    return reply
+
+
+PARIS = {"features": [{"properties": {"name": "Paris", "country": "France"}, "geometry": {"coordinates": [2.35, 48.85]}}]}
+
+
 @pytest.fixture
-def services(monkeypatch):
-    """Stands in for both search services, and for the time that passes."""
-    import types
+def web(monkeypatch):
+    """Stands in for every service, and for the time that passes."""
+    seen = types.SimpleNamespace(reply=answer(PARIS), asked=[], now=100.0)
 
-    seen = types.SimpleNamespace(photon=["Paris"], asked=[], now=100.0)
-
-    def get(url, **kwargs):
-        host = url.split("/")[2]
-        seen.asked.append((host, seen.now))
-        if "photon" not in host:
-            return types.SimpleNamespace(json=lambda: [{"display_name": "Paris, Texas", "lat": "33.66", "lon": "-95.55"}])
-        if seen.photon is None:
-            raise app.http_requests.ConnectionError()
-        found = [{"properties": {"name": n}, "geometry": {"coordinates": [2.35, 48.85]}} for n in seen.photon]
-        return types.SimpleNamespace(json=lambda: {"features": found})
+    def get(url, headers=None, **kwargs):
+        seen.asked.append((url.split("/")[2], (headers or {}).get("User-Agent"), seen.now))
+        if isinstance(seen.reply, Exception):
+            raise seen.reply
+        return seen.reply
 
     def sleep(seconds):
         seen.now += seconds
 
-    monkeypatch.setattr(app.http_requests, "get", get)
-    monkeypatch.setattr(app, "time", types.SimpleNamespace(monotonic=lambda: seen.now, sleep=sleep, time=time.time))
-    monkeypatch.setattr(app, "photon", app.Pace(0.3))
-    monkeypatch.setattr(app, "nominatim", app.Pace(1))
+    monkeypatch.setattr(outside.http_requests, "get", get)
+    monkeypatch.setattr(outside, "time", types.SimpleNamespace(monotonic=lambda: seen.now, sleep=sleep))
+    for service in (outside.photon, outside.osrm):
+        monkeypatch.setattr(service, "_free", 0)
     return seen
 
 
-def test_nominatim_is_only_asked_on_enter_and_when_photon_found_nothing(client, services):
-    def search(query):
-        services.asked.clear()
-        names = [r["display_name"] for r in client.get("/api/search?q=" + query).json]
-        return names, [host.split(".")[0] for host, _ in services.asked]
-
-    assert search("paris") == (["Paris"], ["photon"])
-    assert search("paris&enter=1") == (["Paris"], ["photon"])
-    services.photon = []
-    assert search("paris") == ([], ["photon"])
-    assert search("paris&enter=1") == (["Paris, Texas"], ["photon", "nominatim"])
-    services.photon = None
-    assert search("paris&enter=1") == (["Paris, Texas"], ["photon", "nominatim"])
+def test_search_asks_photon_and_gives_its_name(client, web):
+    assert client.get("/api/search?q=paris").json == [{"display_name": "Paris, France", "lat": 48.85, "lon": 2.35, "type": ""}]
+    web.reply = answer({"features": []})
+    assert client.get("/api/search?q=nowhere").json == []
+    assert [(host, name) for host, name, _ in web.asked] == [("photon.komoot.io", "iPhoneSpoofer/1.0")] * 2
 
 
-def test_nominatim_is_asked_at_most_once_a_second(client, services):
-    services.photon = []
+@pytest.mark.parametrize("reply, says", [
+    (requests.ConnectionError(), "internet connection"),
+    (requests.Timeout(), "internet connection"),
+    (answer({"message": "too many requests"}, 429), "Wait a minute"),
+    (answer({"limit": [{"message": "TYPE_CONVERSION_FAILED"}]}, 400), "Wait a minute"),
+    (answer("<h1>Bad gateway</h1>", 502), "Wait a minute"),
+    (answer([], 200), "Wait a minute"),
+])
+def test_a_search_that_did_not_work_is_not_an_empty_one(client, web, reply, says):
+    web.reply = reply
+    said = client.get("/api/search?q=paris")
+    assert said.status_code == 502 and says in said.json["error"]
+
+
+def test_a_service_is_not_asked_too_often(client, web):
     for _ in range(4):
-        client.get("/api/search?q=paris&enter=1")
-    times = [at for host, at in services.asked if "nominatim" in host]
-    assert len(times) == 4 and all(b - a >= 1 for a, b in zip(times, times[1:]))
-
-
-def test_searches_at_the_same_moment_each_wait_their_turn(services):
-    """The turn is taken before the wait, so requests side by side cannot take the same one."""
-    pace = app.Pace(1)
-    assert [pace.next_turn() - services.now for _ in range(3)] == [0, 1, 2]
+        client.get("/api/search?q=paris")
+    times = [at for _, _, at in web.asked]
+    assert all(b - a > 0.299 for a, b in zip(times, times[1:]))
+    # The turn is taken before the wait, so requests side by side cannot take the same one.
+    assert [round(outside.osrm._next_turn() - web.now) for _ in range(3)] == [0, 1, 2]
 
 
 @pytest.mark.parametrize("answers, expected", [
@@ -545,20 +554,10 @@ def test_searches_at_the_same_moment_each_wait_their_turn(services):
     ([[], {"success": False}], (40.7128, -74.006)),
 ])
 def test_the_map_opens_somewhere_real(client, monkeypatch, answers, expected):
-    import types
-
     left = iter(answers)
-    monkeypatch.setattr(app.http_requests, "get", lambda url, **kw: types.SimpleNamespace(json=lambda: next(left)))
+    monkeypatch.setattr(outside.http_requests, "get", lambda url, **kw: answer(next(left)))
     place = client.get("/api/default-location").json
     assert (place["lat"], place["lon"]) == expected
-
-
-def test_a_search_that_got_no_answer_says_so(client, monkeypatch):
-    def offline(url, **kwargs):
-        raise app.http_requests.ConnectionError()
-
-    monkeypatch.setattr(app.http_requests, "get", offline)
-    assert client.get("/api/search?q=paris&enter=1").status_code == 502
 
 
 # ── Starting and quitting ──────────────────────────────────────
@@ -584,8 +583,6 @@ def test_a_busy_port_is_noticed(free_port):
 @pytest.fixture
 def window(monkeypatch):
     """Records what the window would show, and closes it when told."""
-    import types
-
     import webview
 
     seen = types.SimpleNamespace(opened=[], started=[], closed=0, during=lambda: None)
@@ -603,8 +600,6 @@ def window(monkeypatch):
 
 
 def test_the_window_opens_at_once_and_remembers_its_settings(free_port, window):
-    import requests
-
     def look():
         assert requests.get(f"http://127.0.0.1:{free_port}/api/status", timeout=5).status_code == 200
 

@@ -1,12 +1,15 @@
 """One movement at a time, and the phone only goes where it was told."""
 
+import json
 import threading
 import time
 
 import pytest
+import requests
 
 import geo
 import location_service
+import outside
 from conftest import Phone
 from errors import LookupFailed, NoPhone, PhoneError, Problem, Superseded
 
@@ -863,17 +866,52 @@ def test_cooldown_counts_down_after_a_jump(service, clock):
     assert not service.status()["cooldown"]["active"]
 
 
-def test_a_road_far_from_the_points_is_not_used(monkeypatch):
-    """The road service goes to the nearest road however far that is, unless it is told not to."""
+@pytest.fixture
+def road_service(monkeypatch):
+    """Stands in for the road service, and notes what it was asked."""
     import types
 
-    asked = []
+    seen = types.SimpleNamespace(reply=None, asked=[])
 
-    def get(url, params, timeout):
-        asked.append(params)
-        return types.SimpleNamespace(json=lambda: {"code": "NoSegment", "message": "Could not find a matching segment"})
+    def get(url, params, headers, timeout):
+        seen.asked.append((params, headers))
+        if isinstance(seen.reply, Exception):
+            raise seen.reply
+        return seen.reply
 
-    monkeypatch.setattr(location_service.http_requests, "get", get)
+    monkeypatch.setattr(outside.http_requests, "get", get)
+    monkeypatch.setattr(outside.osrm, "_wait", lambda: None)
+    return seen
+
+
+def replies(data, status=200):
+    answer = requests.Response()
+    answer.status_code = status
+    answer._content = (data if isinstance(data, str) else json.dumps(data)).encode()
+    return answer
+
+
+def test_a_road_far_from_the_points_is_not_used(road_service):
+    """The road service goes to the nearest road however far that is, unless it is told not to."""
+    road_service.reply = replies({"code": "NoSegment", "message": "Could not find a matching segment"}, 400)
     with pytest.raises(LookupFailed, match="closer to a road"):
         real_find_roads([(0, -30), (0, -31)])
-    assert asked[0]["radiuses"] == "2000;2000"
+    params, headers = road_service.asked[0]
+    assert params["radiuses"] == "2000;2000" and headers["User-Agent"].startswith("iPhoneSpoofer")
+
+
+@pytest.mark.parametrize("reply, says", [
+    (requests.ConnectionError(), "internet connection"),
+    (replies({"code": "TooBig", "message": "Too many coordinates"}, 400), "Wait a minute"),
+    (replies({"message": "Too Many Requests"}, 429), "Wait a minute"),
+    (replies("<h1>Bad gateway</h1>", 502), "Wait a minute"),
+])
+def test_trouble_at_the_road_service_is_not_blamed_on_the_points(road_service, reply, says):
+    road_service.reply = reply
+    with pytest.raises(LookupFailed, match=says):
+        real_find_roads([(0, -30), (0, -31)])
+
+
+def test_a_path_along_roads(road_service):
+    road_service.reply = replies({"code": "Ok", "routes": [{"geometry": {"coordinates": [[-74, 40], [-74, 40.01]]}}]})
+    assert real_find_roads([(40, -74), (40.01, -74)]) == [(40, -74), (40.01, -74)]

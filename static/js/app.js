@@ -578,13 +578,13 @@ function highlight(item) {
     item?.scrollIntoView({ block: "nearest" });
 }
 
-/** While someone types this stays quiet. Enter asks more places, and always gives an answer. */
+/** While someone types this stays quiet. Enter always gives an answer. */
 async function search(enter) {
     clearTimeout(searchTimer);
     const input = $("search-input"), box = $("search-results"), query = input.value.trim();
     if (!query) return;
     let results = [], failed = null;
-    try { results = await get("/api/search?q=" + encodeURIComponent(query) + (enter ? "&enter=1" : "")); } catch (e) { failed = e.message; }
+    try { results = await get("/api/search?q=" + encodeURIComponent(query)); } catch (e) { failed = e.message; }
     if (query !== input.value.trim()) return;
     hideSearch();
     box.replaceChildren(...results.map(result => {

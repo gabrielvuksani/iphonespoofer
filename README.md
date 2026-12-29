@@ -82,7 +82,7 @@ Your places, profiles, routes, schedules and the last 100 places you set stay on
 
 **Clear** under Recent deletes the history. To remove everything, quit the app and delete that folder. On a Mac the window keeps its theme and open panels in `~/Library/WebKit/com.iphonespoofer.app/`.
 
-The app talks to a few free services. [OpenFreeMap](https://openfreemap.org) draws the map. [Photon](https://photon.komoot.io) and [Nominatim](https://nominatim.org) get what you type in search, Nominatim only when you press Enter and Photon found nothing. [OSRM](https://project-osrm.org) gets the points of a route, but not of a recorded track. ipinfo.io or ipwho.is see your IP address, to open the map near you.
+The app talks to a few free services. [OpenFreeMap](https://openfreemap.org) draws the map. [Photon](https://photon.komoot.io) gets what you type in search. [OSRM](https://project-osrm.org) gets the points of a route, but not of a recorded track. ipinfo.io or ipwho.is see your IP address, to open the map near you.
 
 ## Work on it
 
@@ -124,6 +124,7 @@ The Mac build runs on the kind of Mac that made it, and `build.sh` ends by sayin
 | `device_manager.py` | Finds phones and connects to one |
 | `location_service.py` | Moves the phone: places, routes, wander, joystick |
 | `tunnel_service.py` | The admin connection to the phone |
+| `outside.py` | Asks the free services on the web |
 | `storage.py` | What is kept on disk |
 | `geo.py`, `gpx.py` | Places, distances and GPX files |
 | `errors.py` | What can go wrong, in words for the screen |
