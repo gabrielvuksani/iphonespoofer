@@ -16,7 +16,8 @@ It uses the same developer feature Xcode uses to test apps, through [pymobiledev
 
 ## What you need
 
-- A Mac with Apple silicon (M1 or later) and macOS 11 or newer. On an Intel Mac, build the app yourself as shown below. Or a PC with Windows 10 or 11 and [iTunes](https://www.apple.com/itunes/).
+- A Mac with Apple silicon (M1 or later) and macOS 11 or newer. On an Intel Mac, build the app yourself as shown below.
+- Or a PC with Windows 10 or 11 and [iTunes](https://www.apple.com/itunes/).
 - An iPhone with iOS 17 or newer, which means an iPhone XR, XS or later.
 - A cable for the first connection. After that Wi-Fi works too.
 
@@ -79,7 +80,7 @@ The app talks to a few free services. [OpenFreeMap](https://openfreemap.org) dra
 
 ## Work on it
 
-You need Python 3.10 or newer. 3.13 is best, because Wi-Fi connections need it.
+You need Python 3.10 or newer. Wi-Fi connections need 3.13 or newer.
 
 ```bash
 sudo ./start.sh           # Mac

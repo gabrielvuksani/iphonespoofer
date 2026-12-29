@@ -449,9 +449,16 @@ async function pasteCoords() {
 }
 
 // ── Moving the phone there ───────────────────────────────────
+/** The phone is here now, or back on real GPS. Noted at once, so the next status leaves a place chosen since then alone. */
+function arrived(place) {
+    if (place) placeMarker(place.lat, place.lon);
+    else clearMarker();
+    if (shown) shown.location = place && { lat: place.lat, lon: place.lon };
+}
+
 async function warp(place) {
     const { warning } = await post("/api/location/set", place);
-    placeMarker(place.lat, place.lon);
+    arrived(place);
     toast("Location set: " + short(place));
     if (warning) toast(warning, "warning");
     loadRecent();
@@ -460,14 +467,14 @@ async function warp(place) {
 async function undo() {
     const place = shown.undo;
     await post("/api/location/undo");
-    placeMarker(place.lat, place.lon);
+    arrived(place);
     map.flyTo([place.lat, place.lon], map.getZoom(), { duration: 0.8 });
     toast("Back to " + short(place));
 }
 
 async function reset() {
     await post("/api/location/clear");
-    clearMarker();
+    arrived(null);
     toast("Reset to real GPS");
 }
 
@@ -608,7 +615,7 @@ function loadProfiles() {
             const profile = await post("/api/profiles/" + encodeURIComponent(p.name) + "/load");
             useSettings(profile.speed, profile.route_mode);
             if (isPlace(profile.lat, profile.lon)) {
-                placeMarker(profile.lat, profile.lon);
+                arrived(profile);
                 map.flyTo([profile.lat, profile.lon], 15);
             }
             toast('Profile "' + p.name + '" loaded');
