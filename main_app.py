@@ -1,4 +1,4 @@
-"""iPhone Location Spoofer — App Entry Point.
+"""iPhone Location Spoofer: where the app starts.
 
 Handles two modes:
   --tunneld   : Run tunneld server (launched with admin rights by the app itself)

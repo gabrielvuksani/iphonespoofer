@@ -1,4 +1,4 @@
-"""Tunnel service manager — cross-platform (macOS + Windows).
+"""Tunnel service manager for macOS and Windows.
 
 Starts pymobiledevice3's tunnel with admin rights, and stops it again.
 - macOS: uses osascript for the standard password dialog

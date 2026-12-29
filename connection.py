@@ -4,7 +4,7 @@ import threading
 
 import tunnel_service
 from device_manager import DeviceManager
-from errors import Problem
+from errors import Problem, TunnelError
 from location_service import LocationService
 
 LOOK_EVERY = 3  # seconds
@@ -55,6 +55,8 @@ class Connection:
     def _watch(self):
         try:
             self.connect(retries=5)
+        except TunnelError as e:
+            self.location.report(str(e))
         except Problem as e:
             print(f"[*] Not connected yet: {e}")
         finally:

@@ -215,3 +215,14 @@ def test_a_refused_password_is_reported(link, monkeypatch):
     with pytest.raises(TunnelError):
         link.connect()
     assert link.tries == 0
+
+
+def test_a_password_refused_at_the_start_is_shown(link, monkeypatch):
+    def refused():
+        raise TunnelError("The admin prompt was not accepted.")
+
+    monkeypatch.setattr(tunnel_service, "ensure_tunnel", refused)
+    monkeypatch.setattr(link._closed, "wait", lambda seconds: True)
+    link._watch()
+    assert "admin prompt" in link.location.status()["problem"]["text"]
+    assert not link.info()["connecting"]
