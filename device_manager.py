@@ -2,7 +2,6 @@ import asyncio
 import atexit
 import threading
 import time
-import sys
 
 import requests as http_requests
 
@@ -45,159 +44,54 @@ class DeviceManager:
             "connected": False,
             "connection_type": None,
         }
-        self._auto_reconnect = False
-        self._reconnect_thread = None
-        self._reconnect_callback = None
         atexit.register(self.shutdown)
-
-    # ── Auto-reconnect ─────────────────────────────────────
-
-    def enable_auto_reconnect(self, callback=None):
-        """Start background auto-reconnect. callback(device_info) is called on reconnect."""
-        self._auto_reconnect = True
-        self._reconnect_callback = callback
-        if not self._reconnect_thread or not self._reconnect_thread.is_alive():
-            self._reconnect_thread = threading.Thread(target=self._reconnect_loop, daemon=True)
-            self._reconnect_thread.start()
-        return {"status": "Auto-reconnect enabled"}
-
-    def disable_auto_reconnect(self):
-        self._auto_reconnect = False
-        if self._reconnect_thread and self._reconnect_thread.is_alive():
-            self._reconnect_thread.join(timeout=5)
-        self._reconnect_thread = None
-        return {"status": "Auto-reconnect disabled"}
-
-    def _reconnect_loop(self):
-        """Periodically check connection and reconnect if needed."""
-        while self._auto_reconnect:
-            if self.device_info.get("connected"):
-                if not self._is_connection_alive():
-                    print("[!] Device disconnected, attempting auto-reconnect...")
-                    self.device_info["connected"] = False
-                    try:
-                        prefer_wifi = self.device_info.get("connection_type") == "WiFi"
-                        self.disconnect()
-                        info = self.connect(prefer_wifi=prefer_wifi, retries=3, delay=2)
-                        print(f"[+] Auto-reconnected ({info.get('connection_type', 'USB')})")
-                        if self._reconnect_callback:
-                            try:
-                                self._reconnect_callback(info)
-                            except Exception:
-                                pass
-                    except Exception as e:
-                        print(f"[!] Auto-reconnect failed: {e}")
-            time.sleep(10)
-
-    def _is_connection_alive(self):
-        """Quick check if the current connection is still responsive."""
-        if not self.simulator:
-            return False
-        try:
-            self.bridge.run(self.simulator.set(0, 0))
-            self.bridge.run(self.simulator.clear())
-            return True
-        except Exception:
-            return False
 
     # ── Tunnel discovery ───────────────────────────────────
 
-    def _get_tunnel_info(self, prefer_wifi=False, retries=15, delay=2):
-        """Poll tunneld HTTP API. Can prefer WiFi or USB connections."""
+    @staticmethod
+    def _list_tunnels(timeout=3):
+        """Every phone the tunnel can see right now, as {udid, type, address, port}."""
+        data = http_requests.get(f"http://127.0.0.1:{TUNNELD_PORT}", timeout=timeout).json()
+        return [
+            {
+                "udid": udid,
+                "type": "USB" if "USB" in entry.get("interface", "") else "WiFi",
+                "address": entry["tunnel-address"],
+                "port": entry["tunnel-port"],
+            }
+            for udid, entries in data.items()
+            for entry in entries
+        ]
+
+    def _find_tunnel(self, prefer_wifi=False, udid=None, retries=15, delay=2):
+        """Wait for a phone. Picks the one asked for, over the preferred connection if it has it."""
+        wanted = "WiFi" if prefer_wifi else "USB"
         for attempt in range(retries):
-            try:
-                resp = http_requests.get(
-                    f"http://127.0.0.1:{TUNNELD_PORT}", timeout=5
-                )
-                data = resp.json()
-
-                if not data:
-                    print(
-                        f"  [{attempt+1}/{retries}] No devices found, "
-                        "make sure iPhone is connected via USB and trusted..."
-                    )
-                    time.sleep(delay)
-                    continue
-
-                usb_connections = []
-                wifi_connections = []
-                for device_udid, entries in data.items():
-                    for entry in entries:
-                        iface = entry.get("interface", "")
-                        info = (entry["tunnel-address"], entry["tunnel-port"], device_udid, iface)
-                        if "USB" in iface:
-                            usb_connections.append(info)
-                        else:
-                            wifi_connections.append(info)
-
-                if prefer_wifi and wifi_connections:
-                    addr, port, udid, iface = wifi_connections[0]
-                    conn_type = "WiFi"
-                elif usb_connections:
-                    addr, port, udid, iface = usb_connections[0]
-                    conn_type = "USB"
-                elif wifi_connections:
-                    addr, port, udid, iface = wifi_connections[0]
-                    conn_type = "WiFi"
-                else:
-                    time.sleep(delay)
-                    continue
-
-                print(f"[+] Found device ({conn_type}): {udid}")
-                print(f"    Tunnel: {addr}:{port}")
-                return addr, port, udid, conn_type
-
-            except (
-                http_requests.ConnectionError,
-                http_requests.Timeout,
-                KeyError,
-                IndexError,
-            ) as e:
-                print(f"  [{attempt+1}/{retries}] Waiting for tunnel... ({e})")
+            if attempt:
                 time.sleep(delay)
-
+            try:
+                found = [t for t in self._list_tunnels(timeout=5) if udid in (None, t["udid"])]
+            except (http_requests.RequestException, ValueError, KeyError) as e:
+                print(f"  [{attempt + 1}/{retries}] Waiting for tunnel... ({e})")
+                continue
+            if found:
+                return next((t for t in found if t["type"] == wanted), found[0])
+            print(f"  [{attempt + 1}/{retries}] No iPhone found yet")
         raise ConnectionError(
-            "Could not find a connected device after multiple retries.\n"
-            "Checklist:\n"
-            "  1. iPhone connected via USB or on the same WiFi network\n"
-            "  2. iPhone unlocked and 'Trust This Computer' accepted\n"
-            "  3. Developer Mode enabled: Settings > Privacy & Security > Developer Mode\n"
+            "No iPhone found. Plug it in, unlock it, tap Trust, and check that "
+            "Developer Mode is on in Settings > Privacy & Security."
         )
 
-    def get_available_connections(self):
-        """Return list of available device connections (USB and WiFi)."""
-        try:
-            resp = http_requests.get(f"http://127.0.0.1:{TUNNELD_PORT}", timeout=3)
-            data = resp.json()
-            connections = []
-            for udid, entries in data.items():
-                for entry in entries:
-                    iface = entry.get("interface", "")
-                    connections.append({
-                        "udid": udid,
-                        "type": "USB" if "USB" in iface else "WiFi",
-                        "address": entry["tunnel-address"],
-                        "port": entry["tunnel-port"],
-                    })
-            return connections
-        except Exception:
-            return []
-
     def get_all_devices(self):
-        """Return unique device UDIDs with their available connection types."""
+        """Each phone once, with the ways it can be reached."""
         try:
-            resp = http_requests.get(f"http://127.0.0.1:{TUNNELD_PORT}", timeout=3)
-            data = resp.json()
-            devices = {}
-            for udid, entries in data.items():
-                types = set()
-                for entry in entries:
-                    iface = entry.get("interface", "")
-                    types.add("USB" if "USB" in iface else "WiFi")
-                devices[udid] = {"udid": udid, "connection_types": sorted(types)}
-            return list(devices.values())
-        except Exception:
+            tunnels = self._list_tunnels()
+        except (http_requests.RequestException, ValueError, KeyError):
             return []
+        devices = {}
+        for t in tunnels:
+            devices.setdefault(t["udid"], set()).add(t["type"])
+        return [{"udid": udid, "connection_types": sorted(types)} for udid, types in devices.items()]
 
     # ── Connection management ──────────────────────────────
 
@@ -226,21 +120,21 @@ class DeviceManager:
         self.simulator = LocationSimulation(self.provider)
         await self.simulator.connect()
 
-    def connect(self, prefer_wifi=False, retries=15, delay=2):
-        """Full connection flow."""
-        addr, port, udid, conn_type = self._get_tunnel_info(
-            prefer_wifi=prefer_wifi, retries=retries, delay=delay
-        )
-        self.device_info["udid"] = udid
+    def connect(self, prefer_wifi=False, udid=None, retries=15, delay=2):
+        """Connect to a phone, leaving any current one first."""
+        self.disconnect()
+        tunnel = self._find_tunnel(prefer_wifi=prefer_wifi, udid=udid, retries=retries, delay=delay)
+        conn_type = tunnel["type"]
+        self.device_info["udid"] = tunnel["udid"]
         self.device_info["connection_type"] = conn_type
 
-        self.bridge.run(self._init_connection(addr, port))
+        self.bridge.run(self._init_connection(tunnel["address"], tunnel["port"]))
 
         self.device_info["connected"] = True
         print(f"[+] Connected ({conn_type}): {self.device_info['name']} | "
               f"iOS {self.device_info['ios_version']} | "
               f"{self.device_info['model']}")
-        return self.device_info
+        return self.get_device_info()
 
     def disconnect(self):
         """Disconnect from the current device."""
@@ -260,27 +154,12 @@ class DeviceManager:
         self.device_info["connected"] = False
         self.device_info["connection_type"] = None
 
-    def reconnect(self, prefer_wifi=False, retries=15, delay=2):
-        """Disconnect current and reconnect."""
-        self.disconnect()
-        return self.connect(prefer_wifi=prefer_wifi, retries=retries, delay=delay)
-
     def get_device_info(self):
-        return dict(self.device_info)
+        """What we know about the phone. Says connected only while the tunnel still sees it."""
+        info = dict(self.device_info)
+        if info["connected"]:
+            info["connected"] = any(d["udid"] == info["udid"] for d in self.get_all_devices())
+        return info
 
     def shutdown(self):
-        self._auto_reconnect = False
-        if self.provider:
-            try:
-                self.bridge.run(self.provider.close())
-            except Exception:
-                pass
-            self.provider = None
-            self.simulator = None
-        if self.rsd:
-            try:
-                self.bridge.run(self.rsd.close())
-            except Exception:
-                pass
-            self.rsd = None
-        self.device_info["connected"] = False
+        self.disconnect()

@@ -73,10 +73,11 @@ echo "      This takes 2-5 minutes..."
 ICON_FLAG=""
 if [ -f "$SCRIPT_DIR/icon.svg" ] && [ ! -f "$SCRIPT_DIR/icon.icns" ]; then
     echo "      Generating app icon..."
-    ICONSET="/tmp/AppIcon.iconset"
-    rm -rf "$ICONSET" && mkdir -p "$ICONSET"
-    qlmanage -t -s 1024 -o /tmp/ "$SCRIPT_DIR/icon.svg" &>/dev/null
-    SRC="/tmp/icon.svg.png"
+    ICONTMP="$(mktemp -d)"
+    ICONSET="$ICONTMP/AppIcon.iconset"
+    mkdir -p "$ICONSET"
+    qlmanage -t -s 1024 -o "$ICONTMP" "$SCRIPT_DIR/icon.svg" &>/dev/null
+    SRC="$ICONTMP/icon.svg.png"
     for s in 16 32 64 128 256 512 1024; do
         sips -z $s $s "$SRC" --out "$ICONSET/icon_${s}x${s}.png" &>/dev/null
     done
@@ -87,7 +88,7 @@ if [ -f "$SCRIPT_DIR/icon.svg" ] && [ ! -f "$SCRIPT_DIR/icon.icns" ]; then
     cp "$ICONSET/icon_1024x1024.png" "$ICONSET/icon_512x512@2x.png"
     rm -f "$ICONSET/icon_64x64.png" "$ICONSET/icon_1024x1024.png"
     iconutil -c icns "$ICONSET" -o "$SCRIPT_DIR/icon.icns" 2>/dev/null
-    rm -rf "$ICONSET" "$SRC"
+    rm -rf "$ICONTMP"
 fi
 if [ -f "$SCRIPT_DIR/icon.icns" ]; then
     ICON_FLAG="--icon=$SCRIPT_DIR/icon.icns"
@@ -147,7 +148,7 @@ cat > "$APP_DIR/Contents/Info.plist" << PLIST
     <false/>
     <key>NSAppTransportSecurity</key>
     <dict>
-        <key>NSAllowsArbitraryLoads</key>
+        <key>NSAllowsLocalNetworking</key>
         <true/>
     </dict>
 </dict>

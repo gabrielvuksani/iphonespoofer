@@ -24,6 +24,19 @@ _schedule_active = False
 _last_search_time = 0
 
 
+@app.before_request
+def _only_this_app():
+    """Refuse other websites. They can reach a local server through the browser."""
+    host = request.host.rsplit(":", 1)[0]
+    if host not in ("127.0.0.1", "localhost"):
+        return jsonify({"error": "Forbidden"}), 403
+    origin = request.headers.get("Origin")
+    if origin and origin != f"http://{request.host}":
+        return jsonify({"error": "Forbidden"}), 403
+    if request.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
+        return jsonify({"error": "Forbidden"}), 403
+
+
 def _check_ready():
     """Return error response if device/service not ready, else None."""
     if device_mgr is None:
@@ -51,38 +64,12 @@ def api_device():
     return jsonify(device_mgr.get_device_info())
 
 
-@app.route("/api/device/connections")
-def api_device_connections():
-    if device_mgr is None:
-        return jsonify([])
-    return jsonify(device_mgr.get_available_connections())
-
-
 @app.route("/api/devices")
 def api_devices_list():
     """List all unique devices visible to the tunnel."""
     if device_mgr is None:
         return jsonify([])
     return jsonify(device_mgr.get_all_devices())
-
-
-@app.route("/api/device/switch", methods=["POST"])
-def api_device_switch():
-    if device_mgr is None:
-        return jsonify({"error": "Not initialized"}), 503
-    data = request.json or {}
-    prefer_wifi = data.get("wifi", False)
-    try:
-        if loc_svc:
-            loc_svc._stop_keepalive()
-        info = device_mgr.reconnect(prefer_wifi=prefer_wifi)
-        if loc_svc:
-            loc_svc.simulator = device_mgr.simulator
-            if loc_svc.current_location:
-                loc_svc._start_keepalive()
-        return jsonify({"status": "Switched", **info})
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
 
 
 @app.route("/api/device/connect", methods=["POST"])
@@ -101,38 +88,18 @@ def api_device_connect():
             device_mgr = DeviceManager()
 
         if loc_svc:
-            loc_svc._stop_keepalive()
-            loc_svc.stop_route()
+            loc_svc.stop_all()
 
         try:
-            if device_mgr.device_info.get("connected"):
-                info = device_mgr.reconnect(prefer_wifi=prefer_wifi, retries=10)
+            info = device_mgr.connect(prefer_wifi=prefer_wifi, udid=data.get("udid"), retries=10)
+            if loc_svc:
+                loc_svc.attach(device_mgr.simulator, device_mgr.bridge)
             else:
-                info = device_mgr.connect(prefer_wifi=prefer_wifi, retries=10)
-
-            loc_svc = LocationService(device_mgr.simulator, device_mgr.bridge)
+                loc_svc = LocationService(device_mgr.simulator, device_mgr.bridge)
             _start_schedule_checker()
             return jsonify({"status": "Connected", **info})
         except Exception as e:
             return jsonify({"error": str(e)}), 500
-
-
-@app.route("/api/device/auto-reconnect", methods=["POST"])
-def api_auto_reconnect():
-    if device_mgr is None:
-        return jsonify({"error": "Not initialized"}), 503
-    data = request.json or {}
-    enabled = data.get("enabled", True)
-
-    def on_reconnect(info):
-        global loc_svc
-        if device_mgr and device_mgr.simulator:
-            loc_svc = LocationService(device_mgr.simulator, device_mgr.bridge)
-
-    if enabled:
-        return jsonify(device_mgr.enable_auto_reconnect(callback=on_reconnect))
-    else:
-        return jsonify(device_mgr.disable_auto_reconnect())
 
 
 @app.route("/api/tunnel/status")
@@ -162,15 +129,6 @@ def api_default_location():
         data = r.json()
         if data.get("success") and "latitude" in data:
             return jsonify({"lat": data["latitude"], "lon": data["longitude"],
-                            "city": data.get("city", ""), "country": data.get("country", "")})
-    except Exception:
-        pass
-
-    try:
-        r = http_requests.get("http://ip-api.com/json/?fields=lat,lon,city,country", timeout=2)
-        data = r.json()
-        if "lat" in data and "lon" in data:
-            return jsonify({"lat": data["lat"], "lon": data["lon"],
                             "city": data.get("city", ""), "country": data.get("country", "")})
     except Exception:
         pass

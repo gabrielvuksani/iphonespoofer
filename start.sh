@@ -76,8 +76,11 @@ su "$REAL_USER" -c "'$VENV_DIR/bin/pip' install --no-cache-dir -q -r '$SCRIPT_DI
     | grep -v "already satisfied" | grep -v "pip version" | grep -v "You should" || true
 echo "[+] Ready"
 
-# ── Free port ────────────────────────────────────────────
-lsof -ti :"$APP_PORT" 2>/dev/null | xargs kill -9 2>/dev/null || true
+# ── Check port ───────────────────────────────────────────
+if lsof -nP -iTCP:"$APP_PORT" -sTCP:LISTEN >/dev/null 2>&1; then
+    echo "[!] Port $APP_PORT is already in use. Close the other app and try again."
+    exit 1
+fi
 
 # ── Tunnel ───────────────────────────────────────────────
 echo ""
@@ -85,11 +88,11 @@ if curl -s http://127.0.0.1:49151 &>/dev/null; then
     echo "[+] Tunnel running"
 else
     echo "[*] Starting tunnel..."
-    "$VPYTHON" -m pymobiledevice3 remote tunneld > /tmp/iphonespoofer-tunneld.log 2>&1 &
+    "$VPYTHON" -m pymobiledevice3 remote tunneld > /var/log/iphonespoofer-tunneld.log 2>&1 &
     TUNNELD_PID=$!
     for i in $(seq 1 30); do
         if ! kill -0 "$TUNNELD_PID" 2>/dev/null; then
-            echo "[!] Tunnel crashed:"; cat /tmp/iphonespoofer-tunneld.log 2>/dev/null; exit 1
+            echo "[!] Tunnel crashed:"; cat /var/log/iphonespoofer-tunneld.log 2>/dev/null; exit 1
         fi
         curl -s http://127.0.0.1:49151 &>/dev/null && echo "[+] Tunnel ready" && break
         [ "$i" -eq 30 ] && echo "[!] Tunnel timeout" && exit 1

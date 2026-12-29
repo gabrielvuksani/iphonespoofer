@@ -3,6 +3,7 @@ import math
 import os
 import platform
 import random
+import tempfile
 import threading
 import time
 import xml.etree.ElementTree as ET
@@ -29,6 +30,18 @@ def _get_data_dir():
         d = os.path.join(os.path.expanduser("~"), "Library", "Application Support", "iPhone Spoofer")
     os.makedirs(d, exist_ok=True)
     return d
+
+
+def _write_json(path, data):
+    """Replace the file in one step, so a crash halfway never loses what was saved."""
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(data, f, indent=2)
+        os.replace(tmp, path)
+    except BaseException:
+        os.unlink(tmp)
+        raise
 
 
 DATA_DIR = _get_data_dir()
@@ -77,6 +90,22 @@ class LocationService:
         self._wander_center = None
         self._wander_radius = 0
         self._wander_speed = 5
+
+    def attach(self, simulator, bridge):
+        """Carry on with a new connection, at the same place as before."""
+        self.stop_all()
+        self.simulator = simulator
+        self.bridge = bridge
+        if self.current_location:
+            self._sim_set(self.current_location["lat"], self.current_location["lon"])
+            self._start_keepalive()
+
+    def stop_all(self):
+        """Stop everything that moves the phone."""
+        self.stop_route()
+        self.joystick_stop()
+        self.stop_wander()
+        self._stop_keepalive()
 
     # ── Core ───────────────────────────────────────────────
 
@@ -250,7 +279,7 @@ class LocationService:
             mode = "once"
 
         coords_str = ";".join(f"{wp['lng']},{wp['lat']}" for wp in waypoints)
-        url = f"http://router.project-osrm.org/route/v1/driving/{coords_str}?geometries=geojson&overview=full"
+        url = f"https://router.project-osrm.org/route/v1/driving/{coords_str}?geometries=geojson&overview=full"
 
         resp = http_requests.get(url, timeout=15)
         data = resp.json()
@@ -485,7 +514,9 @@ class LocationService:
             for wpt in root.findall(".//gpx:wpt", ns) or root.findall(".//{http://www.topografix.com/GPX/1/0}wpt"):
                 lat = float(wpt.get("lat"))
                 lon = float(wpt.get("lon"))
-                name_el = wpt.find("gpx:name", ns) or wpt.find("{http://www.topografix.com/GPX/1/0}name")
+                name_el = wpt.find("gpx:name", ns)
+                if name_el is None:
+                    name_el = wpt.find("{http://www.topografix.com/GPX/1/0}name")
                 name = name_el.text if name_el is not None else None
                 waypoints.append({"lat": lat, "lng": lon, "name": name})
 
@@ -553,8 +584,7 @@ class LocationService:
                     break
             else:
                 profiles.append(profile)
-            with open(PROFILES_FILE, "w") as f:
-                json.dump(profiles, f, indent=2)
+            _write_json(PROFILES_FILE, profiles)
         return {"status": f"Profile '{name}' saved", "profile": profile}
 
     def load_profile(self, name):
@@ -570,8 +600,7 @@ class LocationService:
     def delete_profile(self, name):
         with self._file_lock:
             profiles = [p for p in self.get_profiles() if p["name"] != name]
-            with open(PROFILES_FILE, "w") as f:
-                json.dump(profiles, f, indent=2)
+            _write_json(PROFILES_FILE, profiles)
         return {"status": f"Profile '{name}' deleted"}
 
     # ── Schedules ──────────────────────────────────────────
@@ -598,15 +627,13 @@ class LocationService:
         with self._file_lock:
             schedules = self.get_schedules()
             schedules.append(schedule)
-            with open(SCHEDULES_FILE, "w") as f:
-                json.dump(schedules, f, indent=2)
+            _write_json(SCHEDULES_FILE, schedules)
         return {"status": "Schedule created", "schedule": schedule}
 
     def delete_schedule(self, schedule_id):
         with self._file_lock:
             schedules = [s for s in self.get_schedules() if s["id"] != schedule_id]
-            with open(SCHEDULES_FILE, "w") as f:
-                json.dump(schedules, f, indent=2)
+            _write_json(SCHEDULES_FILE, schedules)
         return {"status": "Schedule deleted"}
 
     def toggle_schedule(self, schedule_id, enabled):
@@ -616,8 +643,7 @@ class LocationService:
                 if s["id"] == schedule_id:
                     s["enabled"] = enabled
                     break
-            with open(SCHEDULES_FILE, "w") as f:
-                json.dump(schedules, f, indent=2)
+            _write_json(SCHEDULES_FILE, schedules)
         return {"status": "Schedule updated"}
 
     def check_schedules(self):
@@ -663,15 +689,13 @@ class LocationService:
                     break
             else:
                 locations.append({"name": name, "lat": lat, "lon": lon, "category": category})
-            with open(SAVED_FILE, "w") as f:
-                json.dump(locations, f, indent=2)
+            _write_json(SAVED_FILE, locations)
         return {"status": f"Saved '{name}'"}
 
     def delete_location(self, name):
         with self._file_lock:
             locations = [loc for loc in self.get_saved() if loc["name"] != name]
-            with open(SAVED_FILE, "w") as f:
-                json.dump(locations, f, indent=2)
+            _write_json(SAVED_FILE, locations)
         return {"status": f"Deleted '{name}'"}
 
     def get_categories(self):
@@ -704,8 +728,7 @@ class LocationService:
                 "time": datetime.now().strftime("%Y-%m-%d %H:%M"),
             })
             history = history[:100]  # Keep last 100
-            with open(hist_file, "w") as f:
-                json.dump(history, f, indent=2)
+            _write_json(hist_file, history)
 
     # ── Route history ─────────────────────────────────
 
@@ -732,15 +755,13 @@ class LocationService:
             routes = self.get_routes()
             routes.insert(0, route)
             routes = routes[:50]
-            with open(ROUTES_FILE, "w") as f:
-                json.dump(routes, f, indent=2)
+            _write_json(ROUTES_FILE, routes)
         return {"status": f"Route '{name}' saved", "route": route}
 
     def delete_route(self, route_id):
         with self._file_lock:
             routes = [r for r in self.get_routes() if r["id"] != route_id]
-            with open(ROUTES_FILE, "w") as f:
-                json.dump(routes, f, indent=2)
+            _write_json(ROUTES_FILE, routes)
         return {"status": "Route deleted"}
 
     # ── Helpers ────────────────────────────────────────────

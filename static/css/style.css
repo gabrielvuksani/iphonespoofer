@@ -2,8 +2,6 @@
    iPhone Location Spoofer — Neon Cyberpunk HUD
    ═══════════════════════════════════════════════════ */
 
-@import url('https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap');
-
 :root {
     --bg: #0A0A0F;
     --surface: rgba(15, 15, 22, 0.88);
@@ -13,9 +11,9 @@
     --border: rgba(139, 92, 246, 0.12);
     --border-focus: rgba(139, 92, 246, 0.4);
     --text: #E2E8F0;
-    --text-secondary: rgba(226, 232, 240, 0.5);
-    --text-tertiary: rgba(226, 232, 240, 0.25);
-    --accent: #8B5CF6;
+    --text-secondary: rgba(226, 232, 240, 0.78);
+    --text-tertiary: rgba(226, 232, 240, 0.62);
+    --accent: #A78BFA;
     --accent-bg: rgba(139, 92, 246, 0.08);
     --accent-glow: rgba(139, 92, 246, 0.15);
     --green: #39FF14;
@@ -24,11 +22,12 @@
     --red-bg: rgba(255, 51, 102, 0.1);
     --amber: #FFE031;
     --amber-bg: rgba(255, 224, 49, 0.1);
+    --field: rgba(0, 0, 0, 0.3);
     --radius: 10px;
     --radius-sm: 6px;
     --topbar-h: 48px;
-    --font: 'Outfit', -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
-    --mono: 'JetBrains Mono', 'SF Mono', 'Fira Code', monospace;
+    --font: -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 }
 
 * { margin: 0; padding: 0; box-sizing: border-box; }
@@ -75,7 +74,7 @@ body {
     background: var(--surface);
     border: 1px solid var(--border);
     border-radius: 100px;
-    font-size: 10px; font-weight: 500;
+    font-size: 12px; font-weight: 500;
     color: var(--text-secondary);
     white-space: nowrap;
     transition: all 0.2s;
@@ -106,7 +105,7 @@ body {
     border: 1px solid var(--border);
     border-radius: 100px;
     color: var(--text-tertiary);
-    font-size: 10px; font-weight: 600;
+    font-size: 12px; font-weight: 600;
     font-family: var(--font); cursor: pointer;
     transition: all 0.2s; white-space: nowrap;
     letter-spacing: 0.02em;
@@ -194,7 +193,7 @@ body {
 .hud-panel {
     position: fixed;
     z-index: 900;
-    width: 190px;
+    width: 256px;
     background: var(--surface);
     border: 1px solid var(--border);
     border-radius: var(--radius);
@@ -216,7 +215,7 @@ body {
     display: flex; align-items: center; gap: 6px;
     padding: 8px 10px;
     font-family: var(--mono);
-    font-weight: 700; font-size: 9px;
+    font-weight: 700; font-size: 11px;
     letter-spacing: 0.08em;
     text-transform: uppercase;
     color: var(--accent);
@@ -260,10 +259,10 @@ body {
 
 .meta-row {
     display: flex; justify-content: space-between;
-    align-items: center; padding: 2px 0; font-size: 11px;
+    align-items: center; padding: 2px 0; font-size: 12px;
 }
 .meta-label { color: var(--text-tertiary); font-weight: 500; }
-.mono { font-family: var(--mono); font-size: 10px; }
+.mono { font-family: var(--mono); font-size: 12px; }
 .truncate { max-width: 100px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ── Coordinate inputs ───────────────────────────── */
@@ -271,20 +270,20 @@ body {
 .coord-row { display: flex; align-items: center; gap: 5px; margin-bottom: 5px; }
 
 .coord-row label {
-    font-size: 9px; font-weight: 700;
+    font-size: 11px; font-weight: 700;
     text-transform: uppercase; letter-spacing: 0.08em;
     color: var(--text-tertiary); width: 24px;
     font-family: var(--mono);
 }
 
 .coord-row input {
-    flex: 1;
+    flex: 1; min-width: 0;
     padding: 5px 7px;
-    background: rgba(0,0,0,0.3);
+    background: var(--field);
     border: 1px solid var(--border);
     border-radius: var(--radius-sm);
     color: var(--text);
-    font-family: var(--mono); font-size: 11px;
+    font-family: var(--mono); font-size: 12px;
     outline: none; transition: all 0.2s;
 }
 .coord-row input:focus {
@@ -299,14 +298,14 @@ body {
 .btn {
     flex: 1;
     padding: 5px 8px; border: none;
-    border-radius: var(--radius-sm); font-size: 10px;
+    border-radius: var(--radius-sm); font-size: 12px;
     font-weight: 600; font-family: var(--font);
     cursor: pointer; transition: all 0.15s;
     display: flex; align-items: center;
     justify-content: center; gap: 4px;
     letter-spacing: 0.02em;
 }
-.btn:disabled { opacity: 0.25; cursor: not-allowed; }
+.btn:disabled { opacity: 0.45; cursor: not-allowed; }
 .btn:active:not(:disabled) { transform: scale(0.97); }
 
 .btn-blue {
@@ -327,7 +326,7 @@ body {
 
 .btn-inline {
     background: none; border: none;
-    color: var(--accent); font-size: 10px;
+    color: var(--accent); font-size: 12px;
     font-weight: 600; font-family: var(--font);
     cursor: pointer; margin-left: auto;
     padding: 1px 5px; border-radius: 4px;
@@ -337,7 +336,7 @@ body {
 .btn-inline:hover { background: var(--accent-bg); }
 
 .btn-xs {
-    padding: 3px 7px; font-size: 9px;
+    padding: 3px 7px; font-size: 11px;
     border-radius: 4px; flex: 1;
 }
 
@@ -351,7 +350,7 @@ body {
     border: 1px solid var(--border);
     border-radius: var(--radius-sm);
     color: var(--text-tertiary);
-    font-size: 10px; font-weight: 600;
+    font-size: 12px; font-weight: 600;
     font-family: var(--font); cursor: pointer;
     transition: all 0.15s;
     letter-spacing: 0.02em;
@@ -368,20 +367,20 @@ body {
 
 .seg-custom input {
     width: 40px; padding: 3px 3px;
-    background: rgba(0,0,0,0.3);
+    background: var(--field);
     border: 1px solid var(--border);
     border-radius: 4px; color: var(--text);
-    font-family: var(--mono); font-size: 10px;
+    font-family: var(--mono); font-size: 12px;
     text-align: center; outline: none;
 }
 .seg-custom input:focus { border-color: var(--border-focus); }
-.seg-custom span { color: var(--text-tertiary); font-size: 9px; font-family: var(--mono); }
+.seg-custom span { color: var(--text-tertiary); font-size: 11px; font-family: var(--mono); }
 
 /* ── Tab bar (for Places) ────────────────────────── */
 
 .tab-bar {
     display: flex; gap: 0; margin-bottom: 6px;
-    background: rgba(0,0,0,0.2);
+    background: var(--field);
     border-radius: var(--radius-sm);
     padding: 2px;
 }
@@ -391,7 +390,7 @@ body {
     background: none; border: none;
     border-radius: 4px;
     color: var(--text-tertiary);
-    font-size: 10px; font-weight: 600;
+    font-size: 12px; font-weight: 600;
     font-family: var(--font); cursor: pointer;
     transition: all 0.15s;
 }
@@ -418,12 +417,12 @@ body {
 .saved-item:hover { background: var(--surface-hover); }
 
 .saved-name {
-    flex: 1; font-size: 11px; font-weight: 500;
+    flex: 1; font-size: 12px; font-weight: 500;
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 
 .saved-coords {
-    font-size: 9px; color: var(--text-tertiary);
+    font-size: 11px; color: var(--text-tertiary);
     font-family: var(--mono); flex-shrink: 0;
 }
 
@@ -439,7 +438,7 @@ body {
 
 .empty-state {
     text-align: center; padding: 8px 0;
-    color: var(--text-tertiary); font-size: 10px;
+    color: var(--text-tertiary); font-size: 12px;
 }
 
 /* ── Route options ───────────────────────────────── */
@@ -451,14 +450,14 @@ body {
 
 .route-options select {
     flex: 1; padding: 3px 5px;
-    background: rgba(0,0,0,0.3); border: 1px solid var(--border);
+    background: var(--field); border: 1px solid var(--border);
     border-radius: 4px; color: var(--text);
-    font-size: 10px; font-family: var(--font); outline: none;
+    font-size: 12px; font-family: var(--font); outline: none;
 }
 .route-options select:focus { border-color: var(--border-focus); }
 
 .check-label {
-    font-size: 9px; color: var(--text-tertiary);
+    font-size: 11px; color: var(--text-tertiary);
     display: flex; align-items: center; gap: 3px;
     white-space: nowrap; cursor: pointer;
 }
@@ -484,12 +483,12 @@ body {
 }
 
 #route-pct {
-    font-size: 10px; font-weight: 600;
+    font-size: 12px; font-weight: 600;
     color: var(--accent); min-width: 26px;
     text-align: right; font-family: var(--mono);
 }
 
-.hint { font-size: 10px; color: var(--text-tertiary); margin-bottom: 4px; }
+.hint { font-size: 12px; color: var(--text-tertiary); margin-bottom: 4px; }
 
 /* ── Joystick ────────────────────────────────────── */
 
@@ -503,7 +502,7 @@ body {
     background: rgba(255,255,255,0.03); border-radius: var(--radius-sm);
     color: var(--text-tertiary); cursor: pointer;
     display: flex; align-items: center; justify-content: center;
-    font-size: 10px; transition: all 0.12s;
+    font-size: 12px; transition: all 0.12s;
 }
 .joy-btn:hover { background: rgba(255,255,255,0.08); color: var(--text); }
 .joy-btn:active, .joy-btn.active {
@@ -522,10 +521,10 @@ body {
 
 .wander-input {
     width: 52px; padding: 2px 4px;
-    background: rgba(0,0,0,0.3);
+    background: var(--field);
     border: 1px solid var(--border);
     border-radius: 4px; color: var(--text);
-    font-family: var(--mono); font-size: 10px;
+    font-family: var(--mono); font-size: 12px;
     text-align: center; outline: none;
 }
 
@@ -585,7 +584,7 @@ body {
     background: rgba(139, 92, 246, 0.06);
     border: 1px solid rgba(139, 92, 246, 0.2);
     border-radius: var(--radius-sm);
-    color: var(--text); font-size: 11px;
+    color: var(--text); font-size: 12px;
     font-family: var(--font);
     outline: none; transition: all 0.2s;
     margin-bottom: 6px; box-sizing: border-box;
@@ -604,7 +603,7 @@ body {
     background: rgba(255, 255, 255, 0.03);
     border: 1px solid var(--border);
     border-radius: 4px; color: var(--text-tertiary);
-    font-size: 9px; font-weight: 600;
+    font-size: 11px; font-weight: 600;
     font-family: var(--font); cursor: pointer;
     transition: all 0.15s;
 }
@@ -629,7 +628,7 @@ body {
 .leaflet-control-attribution {
     background: rgba(10,10,15,0.7) !important;
     color: var(--text-tertiary) !important;
-    font-size: 9px !important;
+    font-size: 11px !important;
     font-family: var(--mono) !important;
     border-radius: 4px !important;
     padding: 1px 5px !important;
@@ -638,8 +637,9 @@ body {
 
 /* ── Map controls ────────────────────────────────── */
 
+/* Left of the right-hand panels, which reach the bottom of a small window. */
 #map-controls {
-    position: fixed; bottom: 16px; right: 16px;
+    position: fixed; bottom: 50px; right: 276px;
     z-index: 800;
     display: flex; flex-direction: column; gap: 4px;
 }
@@ -703,7 +703,7 @@ body {
     border-radius: 100px;
     padding: 5px 14px;
     display: flex; align-items: center; gap: 6px;
-    font-family: var(--mono); font-size: 9px;
+    font-family: var(--mono); font-size: 11px;
     color: var(--text-secondary);
     backdrop-filter: blur(20px);
     box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
@@ -730,13 +730,13 @@ body {
 /* ── Coordinate HUD ─────────────────────────────── */
 
 #coord-hud {
-    position: fixed; bottom: 50px; right: 16px;
+    position: fixed; bottom: 50px; right: 320px;
     z-index: 800;
     background: var(--surface);
     border: 1px solid var(--border);
     border-radius: var(--radius-sm);
     padding: 4px 10px;
-    font-family: var(--mono); font-size: 10px;
+    font-family: var(--mono); font-size: 12px;
     color: var(--accent);
     backdrop-filter: blur(16px);
     pointer-events: none;
@@ -766,7 +766,7 @@ body {
     display: flex; align-items: center; justify-content: space-between;
     margin-bottom: 14px;
     font-family: var(--mono);
-    font-size: 10px; font-weight: 700;
+    font-size: 12px; font-weight: 700;
     letter-spacing: 0.08em;
     color: var(--accent);
 }
@@ -775,7 +775,7 @@ body {
     display: flex; align-items: center; gap: 8px;
     padding: 6px 0;
     border-bottom: 1px solid var(--border);
-    font-size: 11px; color: var(--text-secondary);
+    font-size: 12px; color: var(--text-secondary);
 }
 .shortcut-row:last-child { border-bottom: none; }
 .shortcut-row span { margin-left: auto; }
@@ -786,7 +786,7 @@ kbd {
     border-radius: 4px;
     padding: 2px 6px;
     font-family: var(--mono);
-    font-size: 10px; font-weight: 600;
+    font-size: 12px; font-weight: 600;
     color: var(--accent);
     min-width: 20px; text-align: center;
     display: inline-block;
@@ -810,10 +810,10 @@ kbd {
     display: flex; align-items: center; gap: 8px;
     padding: 8px 10px; border-radius: var(--radius-sm);
     cursor: pointer; transition: background 0.12s;
-    font-size: 11px;
+    font-size: 12px;
 }
 .device-option:hover { background: var(--surface-hover); }
-.device-option .mono { font-size: 9px; color: var(--text-tertiary); }
+.device-option .mono { font-size: 11px; color: var(--text-tertiary); }
 
 /* ── Toasts ──────────────────────────────────────── */
 
@@ -829,7 +829,7 @@ kbd {
     background: var(--surface-solid);
     border: 1px solid var(--border);
     border-radius: 100px;
-    font-size: 11px; font-weight: 500;
+    font-size: 12px; font-weight: 500;
     color: var(--text);
     backdrop-filter: blur(20px);
     box-shadow: 0 4px 20px rgba(0,0,0,0.5);
@@ -855,7 +855,7 @@ kbd {
 .route-label {
     background: var(--accent) !important; border: none !important;
     color: #fff !important; font-weight: 700 !important;
-    font-size: 9px !important; padding: 0 !important;
+    font-size: 11px !important; padding: 0 !important;
     font-family: var(--mono) !important;
     box-shadow: 0 2px 8px var(--accent-glow) !important;
 }
@@ -864,7 +864,7 @@ kbd {
 /* ── Connection badge ────────────────────────────── */
 
 .conn-badge {
-    font-size: 9px; font-weight: 700;
+    font-size: 11px; font-weight: 700;
     padding: 1px 6px; border-radius: 100px;
     background: rgba(255,255,255,0.05);
     color: var(--text-secondary);
@@ -878,7 +878,7 @@ kbd {
 
 .setup-step {
     display: flex; align-items: center; gap: 5px;
-    padding: 2px 0; font-size: 11px; color: var(--text-secondary);
+    padding: 2px 0; font-size: 12px; color: var(--text-secondary);
 }
 .setup-dot {
     width: 4px; height: 4px; border-radius: 50%;
@@ -923,14 +923,14 @@ kbd {
 .ob-btn { width: 100%; padding: 9px; font-size: 12px; border-radius: 8px; }
 .ob-btn-skip {
     width: 100%; margin-top: 6px; padding: 7px;
-    font-size: 10px; border-radius: 6px;
+    font-size: 12px; border-radius: 6px;
 }
 
 .ob-badge {
     display: inline-block;
     padding: 2px 8px; margin-bottom: 10px;
     background: var(--accent-bg); color: var(--accent);
-    border-radius: 100px; font-size: 9px;
+    border-radius: 100px; font-size: 11px;
     font-weight: 700; letter-spacing: 0.06em;
     text-transform: uppercase;
 }
@@ -938,7 +938,7 @@ kbd {
 .ob-instructions {
     text-align: left; display: flex; flex-direction: column;
     gap: 0; margin-bottom: 14px;
-    background: rgba(0,0,0,0.25);
+    background: var(--field);
     border-radius: 8px; border: 1px solid var(--border);
     overflow: hidden;
 }
@@ -954,7 +954,7 @@ kbd {
 .ob-instr-num {
     width: 20px; height: 20px; border-radius: 50%;
     background: var(--accent-bg); color: var(--accent);
-    font-weight: 700; font-size: 10px;
+    font-weight: 700; font-size: 12px;
     display: flex; align-items: center; justify-content: center;
     flex-shrink: 0;
     font-family: var(--mono);
@@ -968,7 +968,7 @@ kbd {
 
 .ob-note {
     display: flex; align-items: flex-start; gap: 6px;
-    text-align: left; font-size: 10px; line-height: 1.5;
+    text-align: left; font-size: 12px; line-height: 1.5;
     color: var(--text-tertiary);
     padding: 8px 10px; margin-bottom: 14px;
     background: rgba(255,255,255,0.02);
@@ -980,12 +980,12 @@ kbd {
 .ob-nav {
     display: flex; gap: 5px; margin-top: 4px;
 }
-.ob-nav .btn { flex: 1; padding: 8px; font-size: 11px; border-radius: 6px; }
+.ob-nav .btn { flex: 1; padding: 8px; font-size: 12px; border-radius: 6px; }
 
 .ob-check {
     display: flex; align-items: center; justify-content: center;
     gap: 4px; margin-top: 8px;
-    font-size: 10px; color: var(--text-tertiary); cursor: pointer;
+    font-size: 12px; color: var(--text-tertiary); cursor: pointer;
 }
 .ob-check input { accent-color: var(--accent); }
 
@@ -1016,7 +1016,7 @@ kbd {
     align-items: center;
     justify-content: center;
     gap: 6px;
-    font-size: 11px;
+    font-size: 12px;
     backdrop-filter: blur(20px);
     animation: toastIn 0.25s ease;
 }
@@ -1092,7 +1092,7 @@ kbd {
     display: flex; align-items: center; gap: 8px;
     padding: 12px 14px;
     border-bottom: 1px solid var(--border);
-    font-size: 11px; font-weight: 700;
+    font-size: 12px; font-weight: 700;
     letter-spacing: 0.1em;
     color: var(--text-secondary);
     font-family: var(--mono);
@@ -1109,7 +1109,7 @@ kbd {
 .tips-section:last-child { margin-bottom: 0; }
 
 .tips-section-title {
-    font-size: 10px; font-weight: 700;
+    font-size: 12px; font-weight: 700;
     letter-spacing: 0.08em;
     color: var(--text-tertiary);
     margin-bottom: 6px;
@@ -1121,7 +1121,7 @@ kbd {
 
 .tips-item {
     display: flex; align-items: baseline; gap: 6px;
-    font-size: 11px; color: var(--text-secondary);
+    font-size: 12px; color: var(--text-secondary);
     padding: 2px 0;
     line-height: 1.5;
 }
@@ -1139,7 +1139,7 @@ kbd {
 }
 .tips-num {
     color: var(--accent);
-    font-weight: 700; font-size: 10px;
+    font-weight: 700; font-size: 12px;
     flex-shrink: 0; width: 14px; text-align: center;
     font-family: var(--mono);
 }
@@ -1154,7 +1154,7 @@ kbd {
 .tips-dot-red { background: var(--red); box-shadow: 0 0 4px rgba(255,51,102,0.4); }
 
 .tips-hint {
-    font-size: 10px; color: var(--text-tertiary);
+    font-size: 12px; color: var(--text-tertiary);
     margin-top: 6px; font-style: italic;
 }
 
@@ -1209,8 +1209,8 @@ body.light {
     --border: rgba(124, 58, 237, 0.1);
     --border-focus: rgba(124, 58, 237, 0.35);
     --text: #1A1D24;
-    --text-secondary: rgba(26, 29, 36, 0.5);
-    --text-tertiary: rgba(26, 29, 36, 0.3);
+    --text-secondary: rgba(26, 29, 36, 0.78);
+    --text-tertiary: rgba(26, 29, 36, 0.66);
     --accent: #7C3AED;
     --accent-bg: rgba(124, 58, 237, 0.08);
     --accent-glow: rgba(124, 58, 237, 0.1);
@@ -1220,6 +1220,7 @@ body.light {
     --red-bg: rgba(220, 38, 38, 0.08);
     --amber: #D97706;
     --amber-bg: rgba(217, 119, 6, 0.08);
+    --field: rgba(26, 29, 36, 0.05);
 }
 
 body.light #topbar { background: rgba(240, 242, 245, 0.92); }
@@ -1243,3 +1244,16 @@ body.light .neon-marker-pulse { border-color: rgba(124, 58, 237, 0.3); }
 ::-webkit-scrollbar-thumb:hover { background: rgba(139, 92, 246, 0.25); }
 body.light ::-webkit-scrollbar-thumb { background: rgba(124, 58, 237, 0.1); }
 body.light ::-webkit-scrollbar-thumb:hover { background: rgba(124, 58, 237, 0.2); }
+
+/* ── Keyboard focus ─────────────────────────────── */
+
+:where(button, input, select, a):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* ── Map sits under the panels ──────────────────── */
+
+#map { background: var(--bg); }
+.leaflet-control-attribution { font-size: 11px; }
+
+@media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
+}

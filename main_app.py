@@ -28,7 +28,7 @@ if "--tunneld" in sys.argv:
 # ── Normal app mode ───────────────────────────────────────────
 
 from app import app, PORT
-from tunnel_service import ensure_tunnel
+import tunnel_service
 from device_manager import DeviceManager
 from location_service import LocationService
 
@@ -39,7 +39,7 @@ def start_backend():
     """Initialize tunnel, optional device connection, and Flask server."""
     # Step 1: Tunnel
     print("[1/2] Setting up tunnel...")
-    ensure_tunnel(timeout=30)
+    tunnel_service.ensure_tunnel(timeout=30)
 
     # Step 2: Create device manager, try quick auto-connect
     device_mgr = DeviceManager()
@@ -74,10 +74,11 @@ def _cleanup():
     """Stop all background threads and disconnect device on exit."""
     print("[*] Cleaning up...")
     if app_module.loc_svc:
-        app_module.loc_svc.stop_route()
-        app_module.loc_svc._stop_keepalive()
+        app_module.loc_svc.stop_all()
     if app_module.device_mgr:
         app_module.device_mgr.shutdown()
+    if tunnel_service.started_here:
+        tunnel_service.stop_tunnel()
 
 
 def main():

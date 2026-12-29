@@ -47,7 +47,9 @@ def _get_tunneld_command():
 def _log_path():
     if IS_WINDOWS:
         return os.path.join(tempfile.gettempdir(), "iphonespoofer-tunneld.log")
-    return "/tmp/iphonespoofer-tunneld.log"
+    # The tunnel runs as root. Only root can write here, so nobody can swap the
+    # file for a link and have root overwrite something else.
+    return "/var/log/iphonespoofer-tunneld.log"
 
 
 def start_tunneld_with_admin():
@@ -110,8 +112,12 @@ def _start_windows(exe, args, log):
         return False
 
 
+started_here = False
+
+
 def ensure_tunnel(timeout=30):
     """Ensure tunneld is running. Start it if needed."""
+    global started_here
     if is_tunneld_running():
         print("[+] Tunnel already running")
         return True
@@ -125,6 +131,7 @@ def ensure_tunnel(timeout=30):
     for _ in range(timeout):
         if is_tunneld_running():
             print("[+] Tunnel ready")
+            started_here = True
             return True
         time.sleep(1)
 
@@ -135,8 +142,12 @@ def ensure_tunnel(timeout=30):
 def run_tunneld_directly():
     """Run tunneld in-process (called with --tunneld flag)."""
     from pymobiledevice3.cli.remote import cli
-    sys.argv = ["pymobiledevice3", "remote", "tunneld"]
+    cli(args=["tunneld"], standalone_mode=False)
+
+
+def stop_tunnel():
+    """Ask the tunnel to quit. It runs as root, so it would otherwise outlive the app."""
     try:
-        cli(standalone_mode=False)
-    except SystemExit:
+        http_requests.get(f"{TUNNELD_URL}/shutdown", timeout=2)
+    except http_requests.RequestException:
         pass

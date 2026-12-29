@@ -50,8 +50,9 @@ if errorlevel 1 (
 :: ── Free port ────────────────────────────────────────
 netstat -ano | findstr :8080 >nul 2>&1
 if not errorlevel 1 (
-    echo [*] Port 8080 in use, attempting to free...
-    for /f "tokens=5" %%a in ('netstat -ano ^| findstr :8080 ^| findstr LISTENING') do taskkill /PID %%a /F >nul 2>&1
+    echo [!] Port 8080 is already in use. Close the other app and try again.
+    pause
+    exit /b 1
     timeout /t 1 >nul
 )
 

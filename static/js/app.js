@@ -22,16 +22,13 @@ let routeDistanceKm = 0;
 let routeTraveledLine = null;
 let trailPoints = [];
 
-const TILES = {
-    dark: {
-        url: "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png",
-        attr: '&copy; <a href="https://carto.com/">CARTO</a> &copy; <a href="https://osm.org/">OSM</a>',
-    },
-    light: {
-        url: "https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png",
-        attr: '&copy; <a href="https://carto.com/">CARTO</a> &copy; <a href="https://osm.org/">OSM</a>',
-    },
+// OpenFreeMap needs no key and has no request limit.
+const MAP_STYLES = {
+    dark: "https://tiles.openfreemap.org/styles/dark",
+    light: "https://tiles.openfreemap.org/styles/positron",
 };
+const MAP_CREDIT = '<a href="https://openfreemap.org">OpenFreeMap</a> &copy; <a href="https://www.openmaptiles.org/">OpenMapTiles</a> Data from <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>';
+
 
 const POPULAR = [
     { name: "Times Square, NYC", lat: 40.7580, lon: -73.9855 },
@@ -44,7 +41,13 @@ const POPULAR = [
     { name: "Dubai Mall, UAE", lat: 25.1972, lon: 55.2744 },
 ];
 
-let tileLayer;
+let mapLayer;
+
+function showMap(dark) {
+    darkTiles = dark;
+    if (mapLayer) map.removeLayer(mapLayer);
+    mapLayer = L.maplibreGL({ style: dark ? MAP_STYLES.dark : MAP_STYLES.light, attribution: MAP_CREDIT }).addTo(map);
+}
 
 // Static SVG for search results (no user data)
 const SEARCH_ICON_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0118 0z"/><circle cx="12" cy="10" r="3"/></svg>';
@@ -65,10 +68,8 @@ document.addEventListener("DOMContentLoaded", async () => {
         if (d.lat != null && d.lon != null) { startLat = d.lat; startLon = d.lon; }
     } catch (e) {}
 
-    const tileSet = lightTheme ? TILES.light : TILES.dark;
-    darkTiles = !lightTheme;
-    map = L.map("map", { zoomControl: false }).setView([startLat, startLon], 13);
-    tileLayer = L.tileLayer(tileSet.url, { attribution: tileSet.attr, maxZoom: 19, subdomains: "abcd" }).addTo(map);
+    map = L.map("map", { zoomControl: false, maxZoom: 19 }).setView([startLat, startLon], 13);
+    showMap(!lightTheme);
     map.on("click", onMapClick);
 
     // Core buttons
@@ -226,12 +227,16 @@ function obDone() { if ($("ob-dismiss").checked) localStorage.setItem("ob_done",
 function toast(msg, type = "success") { const dur = type === "warning" ? 5000 : 3000; const el = document.createElement("div"); el.className = "toast " + type; el.textContent = msg; $("toasts").appendChild(el); setTimeout(() => { el.classList.add("out"); setTimeout(() => el.remove(), 300); }, dur); }
 
 // ── Theme ───────────────────────────────────────────────────
-function toggleTheme() { lightTheme = !lightTheme; document.body.classList.toggle("light", lightTheme); localStorage.setItem("theme", lightTheme ? "light" : "dark"); const t = lightTheme ? TILES.light : TILES.dark; darkTiles = !lightTheme; map.removeLayer(tileLayer); tileLayer = L.tileLayer(t.url, { attribution: t.attr, maxZoom: 19, subdomains: "abcd" }).addTo(map); }
+function toggleTheme() { lightTheme = !lightTheme; document.body.classList.toggle("light", lightTheme); localStorage.setItem("theme", lightTheme ? "light" : "dark"); showMap(!lightTheme); }
 
 // ── Coord format ────────────────────────────────────────────
 function toggleCoordFormat() { coordFormat = coordFormat === "dd" ? "dms" : "dd"; localStorage.setItem("coord_fmt", coordFormat); $("btn-coord-fmt").textContent = coordFormat.toUpperCase(); if (marker) { const ll = marker.getLatLng(); updateCoordInputs(ll.lat, ll.lng); } }
 function toDMS(deg, isLon) { const dir = isLon ? (deg >= 0 ? "E" : "W") : (deg >= 0 ? "N" : "S"); deg = Math.abs(deg); const d = Math.floor(deg); const m = Math.floor((deg - d) * 60); const s = ((deg - d - m / 60) * 3600).toFixed(1); return d + "\u00B0" + m + "'" + s + '"' + dir; }
-function updateCoordInputs(lat, lng) { if (coordFormat === "dms") { $("lat-input").value = toDMS(lat, false); $("lon-input").value = toDMS(lng, true); } else { $("lat-input").value = lat.toFixed(6); $("lon-input").value = lng.toFixed(6); } if ($("coord-text")) $("coord-text").textContent = lat.toFixed(6) + ", " + lng.toFixed(6); }
+function updateCoordInputs(lat, lng) {
+    // The boxes always hold decimals, because every button reads them. The format only changes the text above.
+    $("lat-input").value = lat.toFixed(6); $("lon-input").value = lng.toFixed(6);
+    $("coord-text").textContent = coordFormat === "dms" ? toDMS(lat, false) + " " + toDMS(lng, true) : lat.toFixed(6) + ", " + lng.toFixed(6);
+}
 
 // ── Teleport ────────────────────────────────────────────────
 function toggleTeleport() { teleportMode = !teleportMode; $("btn-teleport").classList.toggle("active", teleportMode); toast(teleportMode ? "Teleport ON \u2014 click map to move instantly" : "Teleport OFF", teleportMode ? "success" : "error"); }
@@ -249,7 +254,7 @@ function placeMarker(lat, lng) {
     updateCoordInputs(lat, lng); updateStatusBar();
 }
 
-function toggleTiles() { darkTiles = !darkTiles; const t = darkTiles ? TILES.dark : TILES.light; map.removeLayer(tileLayer); tileLayer = L.tileLayer(t.url, { attribution: t.attr, maxZoom: 19, subdomains: "abcd" }).addTo(map); }
+function toggleTiles() { showMap(!darkTiles); }
 
 // ── Teleport to ─────────────────────────────────────────────
 async function teleportTo(lat, lon) {
@@ -356,7 +361,7 @@ async function autoConnect() {
 }
 
 // ── Connection ──────────────────────────────────────────────
-async function connectDevice(wifi = false) {
+async function connectDevice(wifi = false, udid = null) {
     const status = $("connect-status"), btnU = $("btn-connect"), btnW = $("btn-connect-wifi");
     const origU = btnU?.textContent, origW = btnW?.textContent;
     if (btnU) { btnU.disabled = true; btnU.classList.add("btn-loading"); }
@@ -364,7 +369,7 @@ async function connectDevice(wifi = false) {
     if (wifi && btnW) btnW.textContent = "Connecting...";
     else if (btnU) btnU.textContent = "Connecting...";
     if (status) status.textContent = wifi ? "Scanning for WiFi device..." : "Scanning for USB device...";
-    try { const r = await fetch("/api/device/connect", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ wifi }) }); const d = await r.json(); if (r.ok) { toast("Connected via " + d.connection_type); if (status) status.textContent = ""; pollDevice(); } else { toast(d.error || "Failed", "error"); if (status) status.textContent = d.error || "Failed"; } } catch (e) { toast("Connection error", "error"); if (status) status.textContent = "Error"; } finally { if (btnU) { btnU.disabled = false; btnU.classList.remove("btn-loading"); btnU.textContent = origU; } if (btnW) { btnW.disabled = false; btnW.classList.remove("btn-loading"); btnW.textContent = origW; } }
+    try { const r = await fetch("/api/device/connect", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ wifi, udid }) }); const d = await r.json(); if (r.ok) { toast("Connected via " + d.connection_type); if (status) status.textContent = ""; pollDevice(); } else { toast(d.error || "Failed", "error"); if (status) status.textContent = d.error || "Failed"; } } catch (e) { toast("Connection error", "error"); if (status) status.textContent = "Error"; } finally { if (btnU) { btnU.disabled = false; btnU.classList.remove("btn-loading"); btnU.textContent = origU; } if (btnW) { btnW.disabled = false; btnW.classList.remove("btn-loading"); btnW.textContent = origW; } }
 }
 
 // ── Multi-device ────────────────────────────────────────────
@@ -375,7 +380,7 @@ async function toggleDeviceDropdown() {
         const r = await fetch("/api/devices"); const devices = await r.json(); const list = $("device-dropdown-list");
         list.textContent = "";
         if (!devices.length) { const e = document.createElement("div"); e.className = "empty-state"; e.style.padding = "10px"; e.textContent = "No devices found"; list.appendChild(e); }
-        else { devices.forEach(dev => { const opt = document.createElement("div"); opt.className = "device-option"; const u = document.createElement("span"); u.className = "mono"; u.textContent = dev.udid.substring(0, 12) + "..."; opt.appendChild(u); dev.connection_types.forEach(t => { const b = document.createElement("span"); b.className = "conn-badge " + t.toLowerCase(); b.textContent = t; opt.appendChild(b); }); opt.addEventListener("click", async () => { await connectDevice(dev.connection_types.includes("WiFi")); dd.classList.add("hidden"); }); list.appendChild(opt); }); }
+        else { devices.forEach(dev => { const opt = document.createElement("div"); opt.className = "device-option"; const u = document.createElement("span"); u.className = "mono"; u.textContent = dev.udid.substring(0, 12) + "..."; opt.appendChild(u); dev.connection_types.forEach(t => { const b = document.createElement("span"); b.className = "conn-badge " + t.toLowerCase(); b.textContent = t; opt.appendChild(b); }); opt.addEventListener("click", async () => { await connectDevice(!dev.connection_types.includes("USB"), dev.udid); dd.classList.add("hidden"); }); list.appendChild(opt); }); }
         const badge = $("device-badge"), rect = badge.getBoundingClientRect();
         dd.style.top = (rect.bottom + 4) + "px"; dd.style.right = (window.innerWidth - rect.right) + "px";
         dd.classList.remove("hidden");
