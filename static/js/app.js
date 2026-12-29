@@ -274,14 +274,16 @@ function renderPhone(phone) {
     if (!switching) tellConnection(phone);
 }
 
-/** Say when an iPhone comes or goes. After a switch that is one message, with what the switch stopped. */
+/** Say when an iPhone comes or goes. A switch is one message, with what it stopped, or why it failed. It is no disconnect,
+    also not in a window where nobody asked for it. */
 function tellConnection(phone, stopped = null) {
-    if (phone.connected && phone.udid !== told) {
+    const now = phone.connected ? phone.udid + phone.connection_type : null;
+    if (now && now !== told) {
         $("connect-status").textContent = "";
         toast("iPhone connected" + (phone.connection_type ? " (" + phone.connection_type + ")" : "") + (stopped ? ". The " + stopped + " stopped." : ""));
     }
-    if (!phone.connected && told) toast("The iPhone disconnected", "error");
-    told = phone.udid;
+    if (!now && told && phone.lost) toast("The iPhone disconnected", "error");
+    told = now;
 }
 
 function renderRoute(state, before) {

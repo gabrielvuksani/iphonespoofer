@@ -15,28 +15,34 @@ class Connection:
         self.devices = DeviceManager()
         self.location = LocationService()
         self._lock = threading.Lock()       # one attempt to connect at a time
-        self._first_attempt = False
+        self._asked = []                    # one for each time someone asked to connect, until that is over
+        self._lost = False                  # the last connection ended by itself
         self._may_retry = False             # once for each time the phone goes away
         self._closed = threading.Event()
 
     def info(self):
-        return {**self.devices.info(), "connecting": self._first_attempt}
+        return {**self.devices.info(), "connecting": bool(self._asked), "lost": self._lost}
 
     def connect(self, wifi=False, udid=None, retries=10):
         """Connect to a phone. Without a name this shares an attempt that has just worked.
         Someone asked for it, so what it stopped is part of the answer and no interruption."""
-        tunnel_service.ensure_tunnel()
-        with self._lock:
-            stopped = None
-            if udid or not self.devices.tunnel:
-                stopped = self.location.detach(on_purpose=True)
-                try:
-                    self._connect(wifi, udid, retries)
-                except Problem as e:
-                    if stopped:
-                        raise type(e)(f"{e} The {stopped} stopped.") from e
-                    raise
-            return {**self.info(), "stopped": stopped}
+        self._asked.append(True)
+        try:
+            tunnel_service.ensure_tunnel()
+            with self._lock:
+                stopped = None
+                if udid or not self.devices.tunnel:
+                    self._lost = False
+                    stopped = self.location.detach(on_purpose=True)
+                    try:
+                        self._connect(wifi, udid, retries)
+                    except Problem as e:
+                        if stopped:
+                            raise type(e)(f"{e} The {stopped} stopped.") from e
+                        raise
+                return {**self.info(), "stopped": stopped}
+        finally:
+            self._asked.pop()
 
     def _connect(self, wifi=False, udid=None, retries=1):
         self._may_retry = False
@@ -56,7 +62,6 @@ class Connection:
 
     def start(self):
         """Connect in the background, then keep watching."""
-        self._first_attempt = True
         threading.Thread(target=self._watch, daemon=True).start()
 
     def _watch(self):
@@ -64,8 +69,6 @@ class Connection:
             self.connect(retries=5)
         except Problem as e:
             self._tell(e)
-        finally:
-            self._first_attempt = False
         while not self._closed.wait(LOOK_EVERY):
             self.check()
 
@@ -87,7 +90,7 @@ class Connection:
                 if self.devices.tunnel in tunnels and not self.location.silent:
                     return
                 self._let_go()
-                self._may_retry = True
+                self._lost = self._may_retry = True
             if self.devices.wanted not in [t["udid"] for t in tunnels]:
                 self._may_retry = True
             elif self._may_retry:

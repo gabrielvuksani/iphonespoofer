@@ -286,6 +286,38 @@ def test_a_switch_that_fails_says_what_it_stopped(link, trouble, says):
     assert said(link) == []
 
 
+@pytest.mark.parametrize("works", [True, False])
+def test_the_status_says_that_someone_is_connecting_a_phone(link, monkeypatch, works):
+    """So no window takes a switch for a lost connection, also when it fails, and also one that did not ask for it."""
+    link.connect(udid="mine")
+    seen, real = [], link.devices._init_connection
+
+    async def connect(address, port):
+        seen.append(link.info())
+        await real(address, port)
+
+    monkeypatch.setattr(link.devices, "_init_connection", connect)
+    if works:
+        link.connect(udid="yours")
+    else:
+        link.refuse.add(YOURS["address"])
+        with pytest.raises(PhoneError):
+            link.connect(udid="yours", retries=1)
+    assert [(s["connected"], s["connecting"], s["lost"]) for s in (*seen, link.info())] == [(False, True, False), (works, False, False)]
+
+
+def test_a_connection_that_ended_by_itself_is_lost(link):
+    link.connect(udid="mine")
+    assert not link.info()["lost"]
+    link.seen = {}
+    link.check()
+    info = link.info()
+    assert info["lost"] and not info["connected"] and not info["connecting"]
+    with pytest.raises(NoPhone):
+        link.connect(retries=1)
+    assert not link.info()["lost"], "now someone knows, because the answer says so"
+
+
 def test_a_pulled_cable_is_an_interruption(link):
     link.connect(udid="mine")
     link.location.start_route(ROUTE, 5, track=True)
