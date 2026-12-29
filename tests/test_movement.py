@@ -8,10 +8,13 @@ import pytest
 import geo
 import location_service
 from conftest import Phone
-from errors import NoPhone, PhoneError, Problem, Superseded
+from errors import LookupFailed, NoPhone, PhoneError, Problem, Superseded
 
 HOME, PARIS, ROME = (40.0, -74.0), (48.8584, 2.2945), (41.8902, 12.4922)
 STREET = [{"lat": 40.0, "lng": -74.0}, {"lat": 40.01, "lng": -74.0}]  # 1,112 m
+
+
+real_find_roads = location_service.find_roads
 
 
 @pytest.fixture(autouse=True)
@@ -560,3 +563,19 @@ def test_cooldown_counts_down_after_a_jump(service, clock):
     assert service.status()["cooldown"]["remaining_seconds"] == 30
     clock.run(service, 31)
     assert not service.status()["cooldown"]["active"]
+
+
+def test_a_road_far_from_the_points_is_not_used(monkeypatch):
+    """The road service goes to the nearest road however far that is, unless it is told not to."""
+    import types
+
+    asked = []
+
+    def get(url, params, timeout):
+        asked.append(params)
+        return types.SimpleNamespace(json=lambda: {"code": "NoSegment", "message": "Could not find a matching segment"})
+
+    monkeypatch.setattr(location_service.http_requests, "get", get)
+    with pytest.raises(LookupFailed, match="closer to a road"):
+        real_find_roads([(0, -30), (0, -31)])
+    assert asked[0]["radiuses"] == "2000;2000"

@@ -32,6 +32,7 @@ HOLD_STEP = 1.5
 ANSWER_TIME = 5         # seconds the phone gets to answer
 MISSES_ALLOWED = 3      # unanswered places in a row before a movement stops
 HOLD_MISSES_ALLOWED = 10
+ROAD_WITHIN = 2000      # metres from a point to its nearest road, or the phone would land far from the click
 MAX_STOPS = 100         # more points than this are a path already, and too many for the road service
 
 
@@ -58,7 +59,8 @@ def find_roads(points):
     stops = ";".join(f"{lon:.6f},{lat:.6f}" for lat, lon in points)
     try:
         data = http_requests.get(
-            f"https://router.project-osrm.org/route/v1/driving/{stops}?geometries=geojson&overview=full", timeout=15,
+            f"https://router.project-osrm.org/route/v1/driving/{stops}", timeout=15,
+            params={"geometries": "geojson", "overview": "full", "radiuses": ";".join([str(ROAD_WITHIN)] * len(points))},
         ).json()
     except (http_requests.RequestException, ValueError):
         raise LookupFailed("Could not get directions. Check your internet connection and try again.") from None
