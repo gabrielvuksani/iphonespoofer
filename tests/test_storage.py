@@ -5,6 +5,7 @@ import pytest
 
 import storage
 from errors import StorageError
+from tunnel_service import IS_WINDOWS
 
 LISTS = [storage.places, storage.profiles, storage.schedules, storage.routes, storage.history]
 
@@ -69,3 +70,12 @@ def test_clearing_deletes_the_file():
 def test_numbers_that_are_not_numbers_do_not_break_the_list():
     Path(storage.places.path).write_text('[{"name": "Odd", "lat": NaN, "lon": Infinity}]', encoding="utf-8")
     assert storage.places.read() == [{"name": "Odd", "lat": None, "lon": None}]
+
+
+@pytest.mark.skipif(IS_WINDOWS, reason="Windows has no such rights")
+def test_what_the_app_keeps_is_for_the_person_alone():
+    storage.places.save({"name": "Home", "lat": 1, "lon": 2})
+    assert Path(storage.places.path).stat().st_mode & 0o777 == 0o600
+    Path(storage.places.path).chmod(0o644)
+    storage.places.save({"name": "Work", "lat": 1, "lon": 2})
+    assert Path(storage.places.path).stat().st_mode & 0o777 == 0o600

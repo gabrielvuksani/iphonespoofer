@@ -428,8 +428,32 @@ def test_export_in_the_window_really_saves(client, tmp_path, monkeypatch, wrap):
     monkeypatch.setattr(app, "save_file", lambda name, content: main_app.save_file(Window(wrap(target)), name, content))
     assert client.post("/api/gpx/export", json={"waypoints": POINTS}).json == {"saved": True}
     assert gpx.read(target.read_bytes())["waypoints"] == POINTS
-    if not tunnel_service.IS_WINDOWS:
-        assert target.stat().st_mode & 0o777 == 0o644, "a file someone exports can be shared like any other"
+
+
+@pytest.mark.skipif(tunnel_service.IS_WINDOWS, reason="Windows has no such rights")
+@pytest.mark.parametrize("before, umask, after", [
+    (None, 0o022, 0o644), (None, 0o027, 0o640), (None, 0o077, 0o600),       # a new file gets the usual rights here
+    (0o600, 0o022, 0o600), (0o640, 0o077, 0o640), (0o664, 0o022, 0o664),    # one that is there keeps its own
+])
+def test_an_export_leaves_the_rights_of_a_file_alone(client, tmp_path, monkeypatch, before, umask, after):
+    target, seen, real = tmp_path / "route.gpx", [], os.fdopen
+    if before is not None:
+        target.write_text("old", encoding="utf-8")
+        target.chmod(before)
+
+    def watched(fd, *args, **kwargs):
+        seen.append(os.fstat(fd).st_mode & 0o777)
+        return real(fd, *args, **kwargs)
+
+    monkeypatch.setattr(os, "fdopen", watched)
+    monkeypatch.setattr(app, "save_file", lambda name, content: main_app.save_file(Window(str(target)), name, content))
+    usual = os.umask(umask)
+    try:
+        assert client.post("/api/gpx/export", json={"waypoints": POINTS}).json == {"saved": True}
+    finally:
+        os.umask(usual)
+    assert target.stat().st_mode & 0o777 == after
+    assert seen[0] & ~after == 0, "not even for a moment open to more people"
 
 
 def test_a_failed_export_leaves_the_old_file_alone(client, tmp_path, monkeypatch):

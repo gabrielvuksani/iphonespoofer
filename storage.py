@@ -3,8 +3,9 @@
 import json
 import os
 import platform
-import tempfile
+import shutil
 import threading
+import uuid
 
 from errors import StorageError
 
@@ -20,15 +21,17 @@ def _get_data_dir():
     return d
 
 
-def replace_file(path, content, for_others=False):
+def replace_file(path, content, private=True):
     """Write beside the file, then put it in place in one step, so a failure halfway never loses what was there.
-    Only the person themselves can open it, unless it is for others too."""
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), suffix=".tmp")
+    Only the person themselves can open a private one. Any other keeps its rights, and a new one gets the usual ones."""
+    tmp = os.path.join(os.path.dirname(path), uuid.uuid4().hex + ".tmp")
+    keep = not private and os.path.exists(path)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600 if private or keep else 0o666)
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(content)
-        if for_others:
-            os.chmod(tmp, 0o644)
+        if keep:
+            shutil.copymode(path, tmp)
         os.replace(tmp, path)
     except BaseException:
         os.unlink(tmp)
