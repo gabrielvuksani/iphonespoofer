@@ -62,6 +62,18 @@ def test_every_address_the_page_calls_exists():
     assert sorted(called - set(rules)) == []
 
 
+def test_the_page_has_an_icon(client):
+    page = client.get("/", headers=OWN).get_data(as_text=True)
+    icon = client.get(re.search(r'<link rel="icon" href="([^"]+)"', page)[1], headers=OWN)
+    assert icon.status_code == 200 and icon.mimetype == "image/svg+xml"
+
+
+@pytest.mark.parametrize("name", ["app.py", "main_app.py", "start.sh", "start.bat"])
+def test_the_page_opens_at_the_address_the_app_listens_on(name):
+    """Another program can have localhost to itself, over IPv6."""
+    assert "http://localhost" not in (ROOT / name).read_text(encoding="utf-8")
+
+
 def test_nothing_is_loaded_from_another_site():
     page = (ROOT / "templates/index.html").read_text(encoding="utf-8") + (ROOT / "static/css/style.css").read_text(encoding="utf-8")
     assert re.findall(r'(?:src|href)="https?://[^"]+"|@import[^;]+', page) == []

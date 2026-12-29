@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="icon.svg" width="96" height="96" alt="" />
+  <img src="static/icon.svg" width="96" height="96" alt="" />
 </p>
 
 # iPhone Spoofer

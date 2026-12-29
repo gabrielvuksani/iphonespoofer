@@ -510,7 +510,7 @@ def main():
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     try:
         start_background()
-        print(f"[+] Ready! Open http://localhost:{PORT} in your browser")
+        print(f"[+] Ready! Open http://127.0.0.1:{PORT} in your browser")
         print("    Press Ctrl+C to stop")
         server.serve_forever()
     finally:

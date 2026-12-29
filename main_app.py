@@ -60,8 +60,8 @@ def show_window():
 
 def show_browser():
     import webbrowser
-    print(f"[*] Opening http://localhost:{app.PORT}")
-    webbrowser.open(f"http://localhost:{app.PORT}")
+    print(f"[*] Opening http://127.0.0.1:{app.PORT}")
+    webbrowser.open(f"http://127.0.0.1:{app.PORT}")
     while True:
         time.sleep(1)
 

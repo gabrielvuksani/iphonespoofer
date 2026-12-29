@@ -83,5 +83,5 @@ fi
 
 # ── Launch ───────────────────────────────────────────────
 echo ""
-(sleep 2 && as_user open "http://localhost:$APP_PORT" 2>/dev/null) &
+(sleep 2 && as_user open "http://127.0.0.1:$APP_PORT" 2>/dev/null) &
 as_user "$VPYTHON" app.py

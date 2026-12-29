@@ -58,12 +58,12 @@ echo "      This takes 2-5 minutes..."
 
 # Generate icon from SVG if needed
 ICON_FLAG=""
-if [ -f "$SCRIPT_DIR/icon.svg" ] && [ ! -f "$SCRIPT_DIR/icon.icns" ]; then
+if [ -f "$SCRIPT_DIR/static/icon.svg" ] && [ ! -f "$SCRIPT_DIR/icon.icns" ]; then
     echo "      Generating app icon..."
     ICONTMP="$(mktemp -d)"
     ICONSET="$ICONTMP/AppIcon.iconset"
     mkdir -p "$ICONSET"
-    qlmanage -t -s 1024 -o "$ICONTMP" "$SCRIPT_DIR/icon.svg" &>/dev/null
+    qlmanage -t -s 1024 -o "$ICONTMP" "$SCRIPT_DIR/static/icon.svg" &>/dev/null
     SRC="$ICONTMP/icon.svg.png"
     for s in 16 32 64 128 256 512 1024; do
         sips -z $s $s "$SRC" --out "$ICONSET/icon_${s}x${s}.png" &>/dev/null

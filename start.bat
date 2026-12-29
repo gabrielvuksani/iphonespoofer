@@ -60,6 +60,6 @@ if not errorlevel 1 (
 echo.
 echo [*] Starting. When Windows asks for admin rights, click Yes. The iPhone connection needs them.
 echo.
-start /b cmd /c "timeout /t 2 >nul && start http://localhost:8080"
+start /b cmd /c "timeout /t 2 >nul && start http://127.0.0.1:8080"
 "%VPYTHON%" app.py
 pause

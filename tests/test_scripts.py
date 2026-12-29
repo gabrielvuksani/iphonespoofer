@@ -56,7 +56,7 @@ def test_says_so_without_a_usable_python(tmp_path):
 @mac_only
 @pytest.mark.parametrize("breaks, message", [("pip", "Could not install"), ("PyInstaller", "The build failed")])
 def test_a_failed_step_stops_the_build(tmp_path, breaks, message):
-    for name in ("build.sh", "find_python.sh", "VERSION", "icon.svg", "requirements.txt"):
+    for name in ("build.sh", "find_python.sh", "VERSION", "requirements.txt"):
         shutil.copy(ROOT / name, tmp_path / name)
     (tmp_path / "icon.icns").touch()
     (tmp_path / "dist" / "iPhone Spoofer.app").mkdir(parents=True)
