@@ -171,9 +171,9 @@ class LocationService:
     def attach(self, simulator, bridge, phone):
         """Use this connection. A phone gets its own place back after a short absence. A new one is left alone."""
         with self._lock:
-            self._newest = None
             self._end()
             if phone != self._phone:
+                self._newest = None  # what was asked for the other phone is not for this one
                 self._phone, self._undo, self._route, self._cooldown = phone, None, None, (0, 0)
             self._simulator, self._bridge = simulator, bridge
             away = phone in self._places and self._clock.now() - self._heard[phone] > AWAY_ALLOWED
@@ -187,9 +187,8 @@ class LocationService:
                 self.report("Your iPhone was away for a while, so it is back at its real location.", "warning")
 
     def detach(self):
-        """Send nothing more over this connection."""
+        """Send nothing more over this connection. A command that is still waiting finds out that the phone is gone."""
         with self._lock:
-            self._newest = None
             self._end()
             self._simulator = self._bridge = None
 
@@ -310,7 +309,7 @@ class LocationService:
     def _still_here(self):
         """A paused phone is sent nothing, but it has not gone away. A gap means the computer slept, and then nobody knows."""
         now = self._clock.now()
-        if now - self._heard[self._phone] < 60:
+        if now - self._heard.get(self._phone, 0) < 60:
             self._heard[self._phone] = now
 
     def stop(self, kind):

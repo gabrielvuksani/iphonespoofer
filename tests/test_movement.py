@@ -205,6 +205,31 @@ def test_a_reset_without_the_phone_is_kept_for_its_return(service, bridge, clock
     assert again.sent == [] and again.cleared == 0, "done once is done"
 
 
+@pytest.mark.parametrize("returns", [False, True])
+def test_a_reset_pressed_just_as_the_phone_goes_is_not_lost(service, monkeypatch, bridge, returns):
+    """The app lets go of the phone, and may pick it up again, before the Reset gets its turn."""
+    service.set_location(*HOME)
+    back, real = Phone(), service._turn
+
+    def late(*args, **kwargs):
+        service.detach()
+        if returns:
+            service.attach(back, bridge, "mine")
+        return real(*args, **kwargs)
+
+    with monkeypatch.context() as m:
+        m.setattr(service, "_turn", late)
+        if returns:
+            service.clear_location()
+        else:
+            with pytest.raises(NoPhone, match="as soon as it is"):
+                service.clear_location()
+    if not returns:
+        service.attach(back, bridge, "mine")
+        assert back.sent == []
+    assert back.cleared == 1 and service.get_current() is None
+
+
 def test_a_reset_before_any_phone_was_used_asks_for_one(clock):
     with pytest.raises(NoPhone, match="Plug it in"):
         location_service.LocationService(clock).clear_location()
