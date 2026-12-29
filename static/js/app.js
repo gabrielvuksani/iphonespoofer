@@ -1,26 +1,22 @@
-// NOTE: The one remaining innerHTML usage (search item icon SVG) uses only
-// static markup — no user input is interpolated. All user-supplied text uses
-// textContent or DOM creation methods to prevent XSS.
+// Text from people and from search goes in with textContent, never as HTML.
 
 // ── State ────────────────────────────────────────────────────
-let map, marker, routeLine, routeDisplayLine;
-let routePoints = [];
-let routeMarkers = [];
-let routePolling = null;
-let searchTimeout = null;
-let selectedSpeed = 15;
+let map, marker, mapLayer, routeLayer;
+let shown = null;               // the last status from the app
+let statusTurn = 0;             // a status asked for before something changed is out of date
+let statusTimer = null;
+let lastPhone = null;
+let route = { points: [], track: false, path: null, distance: 0 };
+let findingRoads = false;
 let darkTiles = true;
 let teleportMode = false;
-let recentLocations = JSON.parse(localStorage.getItem("recent") || "[]");
+let followMode = false;
 let coordFormat = localStorage.getItem("coord_fmt") || "dd";
 let lightTheme = localStorage.getItem("theme") === "light";
-let previousLocation = null;
-let followMode = false;
-let movementPolling = null;
-let searchHighlightIndex = -1;
-let routeDistanceKm = 0;
-let routeTraveledLine = null;
-let trailPoints = [];
+let searchTimer = null;
+let searchHighlight = -1;
+
+const NEW_YORK = [40.7128, -74.006];
 
 // OpenFreeMap needs no key and has no request limit.
 const MAP_STYLES = {
@@ -28,7 +24,6 @@ const MAP_STYLES = {
     light: "https://tiles.openfreemap.org/styles/positron",
 };
 const MAP_CREDIT = '<a href="https://openfreemap.org">OpenFreeMap</a> &copy; <a href="https://www.openmaptiles.org/">OpenMapTiles</a> Data from <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>';
-
 
 const POPULAR = [
     { name: "Times Square, NYC", lat: 40.7580, lon: -73.9855 },
@@ -41,515 +36,871 @@ const POPULAR = [
     { name: "Dubai Mall, UAE", lat: 25.1972, lon: 55.2744 },
 ];
 
-let mapLayer;
+const PIN_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0118 0z"/><circle cx="12" cy="10" r="3"/></svg>';
 
+// ── Helpers ──────────────────────────────────────────────────
+function $(id) { return document.getElementById(id); }
+
+function show(id, visible) { $(id).classList.toggle("hidden", !visible); }
+
+function element(tag, className, text) {
+    const e = document.createElement(tag);
+    e.className = className;
+    if (text != null) e.textContent = text;
+    return e;
+}
+
+/** Mark one button of a group as chosen, for eyes and for screen readers. */
+function choose(buttons, chosen) {
+    buttons.forEach(b => {
+        b.classList.toggle("active", b === chosen);
+        b.setAttribute("aria-pressed", b === chosen);
+    });
+}
+
+function toast(message, type = "success") {
+    const el = element("div", "toast " + type, message);
+    $("toasts").appendChild(el);
+    setTimeout(() => { el.classList.add("out"); setTimeout(() => el.remove(), 300); }, type === "success" ? 3000 : 6000);
+}
+
+/** Talk to the app. Throws, in words for the person, unless it said yes. */
+async function request(method, path, body) {
+    const changes = method !== "GET";
+    if (changes) statusTurn++;
+    const options = { method };
+    if (body instanceof Blob) options.body = body;
+    else if (body) { options.body = JSON.stringify(body); options.headers = { "Content-Type": "application/json" }; }
+    let answer;
+    try {
+        answer = await fetch(path, options);
+    } catch (e) {
+        throw new Error("The app is not answering. Close it and open it again.");
+    } finally {
+        if (changes) statusTurn++;
+    }
+    if (answer.headers.get("Content-Type")?.startsWith("application/gpx")) return answer.blob();
+    const data = await answer.json().catch(() => ({}));
+    if (!answer.ok) {
+        const error = new Error(data.error || "Something went wrong. Try again.");
+        error.skipped = answer.status === 409; // something newer took over, so there is nothing to tell
+        throw error;
+    }
+    return data;
+}
+const get = path => request("GET", path);
+const post = (path, body) => request("POST", path, body);
+const remove = path => request("DELETE", path);
+
+/** Do what someone asked for, and say so if it did not work. */
+async function attempt(action) {
+    try {
+        await action();
+    } catch (e) {
+        if (!e.skipped) toast(e.message, "error");
+    }
+    refresh();
+}
+
+function onClick(id, action) { $(id).addEventListener("click", () => attempt(action)); }
+
+// ── Start ────────────────────────────────────────────────────
+document.addEventListener("DOMContentLoaded", () => {
+    document.body.classList.toggle("light", lightTheme);
+    localStorage.removeItem("recent"); // Recent used to keep a second copy here
+
+    onClick("btn-set", () => warp(chosenPlace()));
+    onClick("btn-clear", reset);
+    onClick("btn-undo", undo);
+    onClick("btn-paste", pasteCoords);
+    onClick("btn-route-start", startRoute);
+    onClick("btn-route-stop", async () => { await post("/api/route/stop"); toast("Route stopped"); });
+    onClick("btn-route-pause", () => post("/api/route/pause"));
+    onClick("btn-route-resume", () => post("/api/route/resume"));
+    onClick("btn-route-clear", async () => { await post("/api/route/stop"); setRoute([]); });
+    onClick("btn-route-save", saveRoute);
+    onClick("btn-gpx-export", exportGPX);
+    $("btn-gpx-import").addEventListener("click", () => $("gpx-file").click());
+    $("gpx-file").addEventListener("change", () => attempt(importGPX));
+    onClick("btn-wander-start", startWander);
+    onClick("btn-wander-stop", async () => { await post("/api/wander/stop"); toast("Wander stopped"); });
+    onClick("btn-circular", makeCircle);
+    onClick("btn-clear-recent", async () => { await remove("/api/history"); await loadRecent(); toast("History deleted"); });
+
+    $("btn-connect").addEventListener("click", () => connect(false));
+    $("btn-connect-wifi").addEventListener("click", () => connect(true));
+    $("device-badge").addEventListener("click", toggleDeviceMenu);
+
+    $("btn-theme").addEventListener("click", toggleTheme);
+    $("btn-coord-fmt").addEventListener("click", toggleCoordFormat);
+    $("btn-coord-fmt").textContent = coordFormat.toUpperCase();
+    $("btn-teleport").addEventListener("click", toggleTeleport);
+    $("btn-zoom-in").addEventListener("click", () => map.zoomIn());
+    $("btn-zoom-out").addEventListener("click", () => map.zoomOut());
+    $("btn-layer").addEventListener("click", () => showMap(!darkTiles));
+    $("btn-map-retry").addEventListener("click", () => showMap(darkTiles));
+    $("follow-mode").addEventListener("change", e => { followMode = e.target.checked; });
+
+    const speeds = document.querySelectorAll(".seg-btn");
+    speeds.forEach(b => b.addEventListener("click", () => setSpeed(b.dataset.speed)));
+    $("speed-input").addEventListener("change", e => setSpeed(e.target.value));
+    setSpeed($("speed-input").value);
+
+    const tabs = document.querySelectorAll(".tab-btn");
+    tabs.forEach(b => b.addEventListener("click", () => {
+        choose(tabs, b);
+        document.querySelectorAll(".tab-content").forEach(c => c.classList.toggle("active", c.id === "tab-" + b.dataset.tab));
+    }));
+    choose(tabs, tabs[0]);
+
+    const categories = document.querySelectorAll(".cat-pill");
+    categories.forEach(b => b.addEventListener("click", () => choose(categories, b)));
+    choose(categories, categories[0]);
+    document.querySelectorAll(".day-pill").forEach(b => {
+        b.setAttribute("aria-pressed", b.classList.contains("active"));
+        b.addEventListener("click", () => b.setAttribute("aria-pressed", b.classList.toggle("active")));
+    });
+
+    setUpForm("save", "btn-save", chosenPlace, savePlace);
+    setUpForm("schedule", "btn-schedule-add", chosenPlace, saveSchedule);
+    setUpForm("profile", "btn-profile-save", () => {}, saveProfile);
+    setUpPanels();
+    setUpSearch();
+    setUpSteering();
+    setUpDialogs();
+    document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("click", e => {
+        if (!e.target.closest(".search-container")) hideSearch();
+        if (!e.target.closest("#device-badge, #device-dropdown")) closeDeviceMenu();
+    });
+
+    startMap();
+    setRoute([]);
+    loadRecent(); loadSaved(); loadProfiles(); loadSchedules(); loadRoutes();
+    fillList("popular-list", POPULAR.map(p => ({ name: p.name, pick: () => goTo(p.lat, p.lon) })));
+    refresh();
+});
+
+// ── What the app is doing ────────────────────────────────────
+async function refresh() {
+    const turn = ++statusTurn;
+    try {
+        const state = await get("/api/status");
+        if (turn === statusTurn) render(state);
+    } catch (e) {
+        console.warn(e);
+    }
+    clearTimeout(statusTimer);
+    statusTimer = setTimeout(refresh, shown?.moving ? 500 : 1500);
+}
+
+function render(state) {
+    const before = shown;
+    shown = state;
+    renderPhone(state.phone, before?.phone);
+
+    // The marker follows the phone, but stays where someone put it while the phone holds still.
+    const was = before?.location, now = state.location;
+    const switched = state.phone.udid && lastPhone && state.phone.udid !== lastPhone;
+    lastPhone = state.phone.udid || lastPhone;
+    if (switched || (was && !now)) clearMarker();
+    if (now && (switched || now.lat !== was?.lat || now.lon !== was?.lon)) {
+        placeMarker(now.lat, now.lon);
+        if (!before) map.setView([now.lat, now.lon]);
+        else if (followMode && state.moving) map.panTo([now.lat, now.lon], { animate: true, duration: 0.3 });
+    }
+
+    $("btn-undo").disabled = !state.undo;
+    $("btn-undo").title = state.undo ? "Back to " + short(state.undo) : "Nothing to undo";
+    $("btn-wander-start").disabled = state.moving === "wander";
+    $("btn-wander-stop").disabled = state.moving !== "wander";
+    renderRoute(state, before);
+    renderCooldown(state.cooldown);
+    if (state.problem && before && state.problem.id !== before.problem?.id) toast(state.problem.text, "error");
+}
+
+function renderPhone(phone, before) {
+    const type = phone.connected ? phone.connection_type : "";
+    $("device-dot").classList.toggle("connected", phone.connected);
+    $("device-label").textContent = phone.connected ? phone.name : phone.connecting ? "Connecting..." : "No device";
+    $("dev-conn").textContent = $("status-conn-text").textContent = type;
+    $("dev-conn").className = "conn-badge " + type.toLowerCase();
+    show("dev-conn", phone.connected);
+    show("status-connection", phone.connected);
+    show("device-info-compact", phone.connected);
+    show("setup-guide", !phone.connected);
+    $("dev-ios").textContent = phone.ios_version || "";
+    $("dev-model").textContent = phone.model || "";
+    $("dev-udid").textContent = phone.udid || "";
+    if (phone.connected && !before?.connected) { $("connect-status").textContent = ""; toast("iPhone connected (" + type + ")"); }
+    if (!phone.connected && before?.connected) toast("The iPhone disconnected", "error");
+}
+
+function renderRoute(state, before) {
+    const running = state.moving === "route", now = state.route;
+    $("btn-route-stop").disabled = !running;
+    show("btn-route-pause", running && !now.paused);
+    show("btn-route-resume", running && now.paused);
+    show("route-progress", running);
+    show("status-route", running);
+    updateRouteButtons();
+    if (running) {
+        const percent = Math.round(now.progress_pct) + "%";
+        $("progress-bar").style.width = percent;
+        $("route-pct").textContent = percent;
+        $("status-route-text").textContent = now.left_km.toFixed(1) + " km | " + Math.ceil(now.left_km / now.speed_kmh * 60) + " min | " + percent;
+    } else if (before?.moving === "route" && now?.completed) {
+        toast("Route completed");
+        show("btn-route-save", route.points.length > 1);
+    }
+}
+
+function renderCooldown(c) {
+    const two = n => String(Math.floor(n)).padStart(2, "0");
+    $("cooldown-time").textContent = c.active ? two(c.remaining_seconds / 60) + ":" + two(c.remaining_seconds % 60) : "00:00";
+    $("cooldown-bar").style.width = (c.active ? (1 - c.remaining_seconds / c.total_seconds) * 100 : 100) + "%";
+    $("cooldown-badge").textContent = $("status-cooldown-text").textContent = c.active ? "WAIT" : "READY";
+    $("cooldown-badge").classList.toggle("active", c.active);
+    $("status-cooldown-text").style.color = c.active ? "var(--red)" : "var(--green)";
+    $("status-dot").classList.toggle("connected", !c.active);
+}
+
+// ── The phone ────────────────────────────────────────────────
+async function connect(wifi, udid = null) {
+    const buttons = [$("btn-connect"), $("btn-connect-wifi")];
+    buttons.forEach(b => { b.disabled = true; });
+    buttons[wifi ? 1 : 0].classList.add("btn-loading");
+    $("connect-status").textContent = wifi ? "Looking for your iPhone on WiFi..." : "Looking for your iPhone...";
+    try {
+        await post("/api/device/connect", { wifi, udid });
+        $("connect-status").textContent = "";
+    } catch (e) {
+        $("connect-status").textContent = e.message;
+        toast(e.message, "error");
+    }
+    buttons.forEach(b => { b.disabled = false; b.classList.remove("btn-loading"); });
+    refresh();
+}
+
+async function toggleDeviceMenu() {
+    const menu = $("device-dropdown"), badge = $("device-badge");
+    if (!menu.classList.contains("hidden")) return closeDeviceMenu();
+    let phones;
+    try { phones = await get("/api/devices"); } catch (e) { return toast(e.message, "error"); }
+    menu.replaceChildren(...phones.map(phone => {
+        const option = element("button", "device-option");
+        option.append(element("span", "mono", phone.udid.substring(0, 12) + "..."),
+            ...phone.connection_types.map(t => element("span", "conn-badge " + t.toLowerCase(), t)));
+        option.addEventListener("click", () => {
+            closeDeviceMenu();
+            badge.focus();
+            connect(!phone.connection_types.includes("USB"), phone.udid);
+        });
+        return option;
+    }));
+    if (!phones.length) menu.append(element("div", "empty-state", "No devices found"));
+    const box = badge.getBoundingClientRect();
+    menu.style.top = (box.bottom + 4) + "px";
+    menu.style.right = (window.innerWidth - box.right) + "px";
+    menu.classList.remove("hidden");
+    badge.setAttribute("aria-expanded", "true");
+    menu.querySelector("button")?.focus();
+}
+
+function closeDeviceMenu() {
+    show("device-dropdown", false);
+    $("device-badge").setAttribute("aria-expanded", "false");
+}
+
+// ── Map ──────────────────────────────────────────────────────
+function startMap() {
+    map = L.map("map", { zoomControl: false, maxZoom: 19, worldCopyJump: true }).setView(NEW_YORK, 13);
+    routeLayer = L.layerGroup().addTo(map);
+    showMap(!lightTheme);
+    map.on("click", e => {
+        const { lat, lng } = e.latlng.wrap();
+        if (e.originalEvent.shiftKey) setRoute([...route.points, { lat, lng }], { track: route.track });
+        else goTo(lat, lng, null);
+    });
+    map.on("mousemove", e => {
+        const { lat, lng } = e.latlng.wrap();
+        $("coord-hud-text").textContent = lat.toFixed(6) + ", " + lng.toFixed(6);
+        show("coord-hud", true);
+    });
+    map.on("mouseout", () => show("coord-hud", false));
+
+    // Open near the person, unless they have already gone somewhere.
+    const start = map.getCenter();
+    get("/api/default-location").then(d => {
+        if (!marker && map.getCenter().equals(start)) map.setView([d.lat, d.lon], 13);
+    }).catch(e => console.warn(e));
+}
+
+/** Draw the map. When that fails, say so in its place and leave the rest of the app working. */
 function showMap(dark) {
     darkTiles = dark;
     if (mapLayer) map.removeLayer(mapLayer);
-    mapLayer = L.maplibreGL({ style: dark ? MAP_STYLES.dark : MAP_STYLES.light, attribution: MAP_CREDIT }).addTo(map);
+    show("map-message", false);
+    const layer = L.maplibreGL({ style: dark ? MAP_STYLES.dark : MAP_STYLES.light, attribution: MAP_CREDIT });
+    try {
+        layer.addTo(map);
+    } catch (e) {
+        console.warn(e);
+        map.off(layer.getEvents(), layer);
+        mapLayer = null;
+        return showMapMessage("This computer cannot draw the map. You can still search, use saved places and type coordinates.");
+    }
+    mapLayer = layer;
+    let drawn = false;
+    layer.getMaplibreMap().once("style.load", () => { drawn = true; });
+    layer.getMaplibreMap().on("error", () => {
+        if (!drawn && layer === mapLayer) showMapMessage("The map did not load. Check your internet connection.");
+    });
 }
 
-// Static SVG for search results (no user data)
-const SEARCH_ICON_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0118 0z"/><circle cx="12" cy="10" r="3"/></svg>';
+function showMapMessage(text) {
+    $("map-message-text").textContent = text;
+    show("map-message", true);
+}
 
-// ── Init ─────────────────────────────────────────────────────
-document.addEventListener("DOMContentLoaded", async () => {
-    if (lightTheme) document.body.classList.add("light");
-    if (!localStorage.getItem("ob_done")) {
-        $("onboarding").classList.remove("hidden");
-    } else {
-        $("onboarding").classList.add("hidden");
-    }
-
-    let startLat = 40.7128, startLon = -74.006;
-    try {
-        const r = await fetch("/api/default-location");
-        const d = await r.json();
-        if (d.lat != null && d.lon != null) { startLat = d.lat; startLon = d.lon; }
-    } catch (e) {}
-
-    map = L.map("map", { zoomControl: false, maxZoom: 19 }).setView([startLat, startLon], 13);
+function toggleTheme() {
+    lightTheme = !lightTheme;
+    document.body.classList.toggle("light", lightTheme);
+    localStorage.setItem("theme", lightTheme ? "light" : "dark");
     showMap(!lightTheme);
-    map.on("click", onMapClick);
-
-    // Core buttons
-    $("btn-set").addEventListener("click", setLocation);
-    $("btn-clear").addEventListener("click", clearLocation);
-    $("btn-paste").addEventListener("click", pasteCoords);
-    $("btn-route-start").addEventListener("click", startRoute);
-    $("btn-route-stop").addEventListener("click", stopRoute);
-    $("btn-route-pause").addEventListener("click", pauseRoute);
-    $("btn-route-resume").addEventListener("click", resumeRoute);
-    $("btn-route-clear").addEventListener("click", clearRoutePoints);
-    $("btn-layer").addEventListener("click", toggleTiles);
-    $("btn-zoom-in").addEventListener("click", () => map.zoomIn());
-    $("btn-zoom-out").addEventListener("click", () => map.zoomOut());
-    $("btn-teleport").addEventListener("click", toggleTeleport);
-    $("btn-clear-recent").addEventListener("click", clearRecent);
-    $("search-input").addEventListener("input", onSearchInput);
-    $("search-input").addEventListener("keydown", onSearchKeydown);
-    $("search-input").addEventListener("focus", () => {
-        if ($("search-results").children.length > 0) $("search-results").classList.add("visible");
-    });
-    $("btn-theme").addEventListener("click", toggleTheme);
-    $("btn-coord-fmt").addEventListener("click", toggleCoordFormat);
-    $("btn-gpx-import").addEventListener("click", () => $("gpx-file").click());
-    $("gpx-file").addEventListener("change", importGPX);
-    $("btn-gpx-export").addEventListener("click", exportGPX);
-    $("btn-wander-start").addEventListener("click", startWander);
-    $("btn-wander-stop").addEventListener("click", stopWander);
-    $("btn-circular").addEventListener("click", generateCircularRoute);
-
-    // Joystick
-    document.querySelectorAll(".joy-btn[data-dir]").forEach(btn => {
-        btn.addEventListener("mousedown", () => joystickMove(btn.dataset.dir));
-        btn.addEventListener("mouseup", joystickStop);
-        btn.addEventListener("mouseleave", joystickStop);
-    });
-    $("btn-joy-stop").addEventListener("click", joystickStop);
-    document.addEventListener("keydown", onKeyDown);
-    document.addEventListener("keyup", onKeyUp);
-
-    // Speed
-    document.querySelectorAll(".seg-btn").forEach(btn => {
-        btn.addEventListener("click", () => {
-            document.querySelectorAll(".seg-btn").forEach(b => b.classList.remove("active"));
-            btn.classList.add("active");
-            selectedSpeed = parseInt(btn.dataset.speed, 10);
-            $("speed-input").value = selectedSpeed;
-            updateStatusBar();
-        });
-    });
-    $("speed-input").addEventListener("change", e => {
-        selectedSpeed = parseInt(e.target.value, 10) || 15;
-        document.querySelectorAll(".seg-btn").forEach(b => b.classList.toggle("active", parseInt(b.dataset.speed, 10) === selectedSpeed));
-        updateStatusBar();
-    });
-
-    // Close dropdowns on outside click
-    document.addEventListener("click", e => {
-        if (!e.target.closest(".search-container")) $("search-results").classList.remove("visible");
-        if (!e.target.closest("#device-badge") && !e.target.closest("#device-dropdown")) $("device-dropdown")?.classList.add("hidden");
-    });
-
-    // Tabs
-    document.querySelectorAll(".tab-btn").forEach(btn => {
-        btn.addEventListener("click", () => {
-            document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
-            document.querySelectorAll(".tab-content").forEach(c => c.classList.remove("active"));
-            btn.classList.add("active");
-            document.getElementById("tab-" + btn.dataset.tab)?.classList.add("active");
-        });
-    });
-
-    // HUD Panels
-    document.querySelectorAll(".hud-panel-header").forEach(header => {
-        header.addEventListener("click", e => { if (!e.target.closest(".hud-panel-close")) togglePanel(header.dataset.panel); });
-    });
-    document.querySelectorAll(".hud-panel-close").forEach(btn => { btn.addEventListener("click", () => togglePanel(btn.dataset.panel)); });
-    restorePanelStates();
-
-    // Position Places panel
-    function positionPlacesPanel() {
-        const loc = $("panel-location"), places = $("panel-places");
-        if (loc && places) { places.style.top = (loc.getBoundingClientRect().bottom + 6) + "px"; }
-    }
-    positionPlacesPanel();
-    new ResizeObserver(positionPlacesPanel).observe($("panel-location"));
-
-    // Undo
-    $("btn-undo").addEventListener("click", undoTeleport);
-
-    // Inline forms
-    $("btn-save").addEventListener("click", showSaveForm);
-    $("btn-save-cancel").addEventListener("click", () => $("save-form").classList.add("hidden"));
-    $("btn-save-confirm").addEventListener("click", confirmSaveLocation);
-    $("btn-schedule-add").addEventListener("click", showScheduleForm);
-    $("btn-schedule-cancel").addEventListener("click", () => $("schedule-form").classList.add("hidden"));
-    $("btn-schedule-confirm").addEventListener("click", confirmAddSchedule);
-    $("btn-profile-save").addEventListener("click", showProfileForm);
-    $("btn-profile-cancel").addEventListener("click", () => $("profile-form").classList.add("hidden"));
-    $("btn-profile-confirm").addEventListener("click", confirmSaveProfile);
-
-    // Category/day pills
-    document.querySelectorAll(".cat-pill").forEach(p => { p.addEventListener("click", () => { document.querySelectorAll(".cat-pill").forEach(x => x.classList.remove("active")); p.classList.add("active"); }); });
-    document.querySelectorAll(".day-pill").forEach(p => { p.addEventListener("click", () => p.classList.toggle("active")); });
-
-    // Shortcuts
-    $("btn-shortcuts").addEventListener("click", toggleShortcuts);
-    $("btn-shortcuts-close").addEventListener("click", toggleShortcuts);
-    $("shortcuts-overlay").addEventListener("click", e => { if (e.target === $("shortcuts-overlay")) toggleShortcuts(); });
-
-    // Stealth / Anti-detection
-    $("btn-stealth").addEventListener("click", toggleTips);
-    $("btn-tips-close").addEventListener("click", toggleTips);
-    $("tips-overlay").addEventListener("click", e => { if (e.target === $("tips-overlay")) toggleTips(); });
-    $("stealth-banner-close").addEventListener("click", dismissStealthBanner);
-    $("stealth-banner-tip").addEventListener("click", () => { dismissStealthBanner(); toggleTips(); });
-    $("status-stealth")?.addEventListener("click", toggleTips);
-
-    // Device dropdown & connect buttons
-    $("device-badge").addEventListener("click", toggleDeviceDropdown);
-    $("btn-connect").addEventListener("click", () => connectDevice(false));
-    $("btn-connect-wifi").addEventListener("click", () => connectDevice(true));
-
-    // Follow mode
-    $("follow-mode")?.addEventListener("change", e => { followMode = e.target.checked; });
-
-    // Route save
-    $("btn-route-save")?.addEventListener("click", saveCurrentRoute);
-
-    // Coord HUD
-    map.on("mousemove", e => { const h = $("coord-hud"); if (h) { h.classList.remove("hidden"); $("coord-hud-text").textContent = e.latlng.lat.toFixed(6) + ", " + e.latlng.lng.toFixed(6); } });
-    map.on("mouseout", () => { $("coord-hud")?.classList.add("hidden"); });
-
-    // Load data
-    pollDevice(); loadSaved(); loadProfiles(); loadSchedules(); loadRouteHistory(); renderRecent(); renderPopular(); updateStatusBar();
-    setInterval(pollDevice, 5000);
-    setInterval(pollCooldown, 2000);
-});
-
-function $(id) { return document.getElementById(id); }
-function esc(s) { const d = document.createElement("div"); d.textContent = s; return d.innerHTML; }
-function escAttr(s) { return esc(s).replace(/"/g, "&quot;").replace(/'/g, "&#39;"); }
-
-// ── Panels ──────────────────────────────────────────────────
-function togglePanel(panelId) { const p = $(panelId); if (!p) return; p.classList.toggle("collapsed"); localStorage.setItem("panel_" + panelId, p.classList.contains("collapsed") ? "collapsed" : "open"); }
-function restorePanelStates() { ["panel-location","panel-places","panel-movement"].forEach(id => { if (localStorage.getItem("panel_" + id) === "collapsed") $(id)?.classList.add("collapsed"); }); }
-
-// ── Onboarding ──────────────────────────────────────────────
-let obPage = 1;
-function obNext(page) { document.getElementById("ob-page-" + obPage).classList.add("hidden"); document.getElementById("ob-page-" + page).classList.remove("hidden"); obPage = page; document.querySelectorAll(".ob-dot").forEach((d, i) => d.classList.toggle("active", i + 1 === page)); }
-function obSkip() { localStorage.setItem("ob_done", "1"); $("onboarding").classList.add("hidden"); }
-function obDone() { if ($("ob-dismiss").checked) localStorage.setItem("ob_done", "1"); $("onboarding").classList.add("hidden"); }
-
-// ── Toasts ──────────────────────────────────────────────────
-function toast(msg, type = "success") { const dur = type === "warning" ? 5000 : 3000; const el = document.createElement("div"); el.className = "toast " + type; el.textContent = msg; $("toasts").appendChild(el); setTimeout(() => { el.classList.add("out"); setTimeout(() => el.remove(), 300); }, dur); }
-
-// ── Theme ───────────────────────────────────────────────────
-function toggleTheme() { lightTheme = !lightTheme; document.body.classList.toggle("light", lightTheme); localStorage.setItem("theme", lightTheme ? "light" : "dark"); showMap(!lightTheme); }
-
-// ── Coord format ────────────────────────────────────────────
-function toggleCoordFormat() { coordFormat = coordFormat === "dd" ? "dms" : "dd"; localStorage.setItem("coord_fmt", coordFormat); $("btn-coord-fmt").textContent = coordFormat.toUpperCase(); if (marker) { const ll = marker.getLatLng(); updateCoordInputs(ll.lat, ll.lng); } }
-function toDMS(deg, isLon) { const dir = isLon ? (deg >= 0 ? "E" : "W") : (deg >= 0 ? "N" : "S"); deg = Math.abs(deg); const d = Math.floor(deg); const m = Math.floor((deg - d) * 60); const s = ((deg - d - m / 60) * 3600).toFixed(1); return d + "\u00B0" + m + "'" + s + '"' + dir; }
-function updateCoordInputs(lat, lng) {
-    // The boxes always hold decimals, because every button reads them. The format only changes the text above.
-    $("lat-input").value = lat.toFixed(6); $("lon-input").value = lng.toFixed(6);
-    $("coord-text").textContent = coordFormat === "dms" ? toDMS(lat, false) + " " + toDMS(lng, true) : lat.toFixed(6) + ", " + lng.toFixed(6);
 }
 
-// ── Teleport ────────────────────────────────────────────────
-function toggleTeleport() { teleportMode = !teleportMode; $("btn-teleport").classList.toggle("active", teleportMode); toast(teleportMode ? "Teleport ON \u2014 click map to move instantly" : "Teleport OFF", teleportMode ? "success" : "error"); }
+// ── Choosing a place ─────────────────────────────────────────
+function short(place) { return place.lat.toFixed(4) + ", " + place.lon.toFixed(4); }
 
-// ── Shortcuts ───────────────────────────────────────────────
-function toggleShortcuts() { $("shortcuts-overlay").classList.toggle("hidden"); }
-
-// ── Map ─────────────────────────────────────────────────────
-function onMapClick(e) { if (e.originalEvent.shiftKey || routePoints.length > 0) { addRoutePoint(e.latlng.lat, e.latlng.lng); } else if (teleportMode) { placeMarker(e.latlng.lat, e.latlng.lng); teleportTo(e.latlng.lat, e.latlng.lng); } else { placeMarker(e.latlng.lat, e.latlng.lng); } }
-
-function placeMarker(lat, lng) {
-    const icon = L.divIcon({ className: "neon-marker-container", html: '<div class="neon-marker"><div class="neon-marker-pulse"></div><div class="neon-marker-dot"></div></div>', iconSize: [20, 20], iconAnchor: [10, 10] });
-    if (marker) { marker.setLatLng([lat, lng]); } else { marker = L.marker([lat, lng], { icon: icon }).addTo(map); }
-    trailPoints.push([lat, lng]); if (trailPoints.length > 20) trailPoints.shift();
-    updateCoordInputs(lat, lng); updateStatusBar();
+function isPlace(lat, lon) {
+    return Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180;
 }
 
-function toggleTiles() { showMap(!darkTiles); }
-
-// ── Teleport to ─────────────────────────────────────────────
-async function teleportTo(lat, lon) {
-    storePreviousLocation();
-    try { const r = await fetch("/api/location/set", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ lat, lon }) }); if (r.ok) { toast("Teleported to " + lat.toFixed(4) + ", " + lon.toFixed(4)); addToRecent(lat, lon); _stealthDismissed = false; checkStealth(); } else { const d = await r.json(); toast(d.error || "Failed", "error"); } } catch (e) { toast("Connection error", "error"); }
-}
-
-// ── Location set/clear ──────────────────────────────────────
-async function setLocation() {
+/** What the boxes say. Everything that needs a place reads it here. */
+function chosenPlace() {
     const lat = parseFloat($("lat-input").value), lon = parseFloat($("lon-input").value);
-    if (isNaN(lat) || isNaN(lon)) return toast("Place a marker on the map first", "error");
-    storePreviousLocation();
-    try { const r = await fetch("/api/location/set", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ lat, lon }) }); const d = await r.json(); if (r.ok) { toast("Location set: " + lat.toFixed(4) + ", " + lon.toFixed(4)); placeMarker(lat, lon); addToRecent(lat, lon); _stealthDismissed = false; checkStealth(); } else toast(d.error || "Failed", "error"); } catch (e) { toast("Connection error", "error"); }
+    if (isNaN(lat) || isNaN(lon)) throw new Error("Place a marker on the map first");
+    return { lat, lon };
 }
 
-async function clearLocation() {
-    try { const r = await fetch("/api/location/clear", { method: "POST" }); if (r.ok) { toast("Reset to real GPS"); if (marker) { map.removeLayer(marker); marker = null; } $("lat-input").value = ""; $("lon-input").value = ""; if ($("coord-text")) $("coord-text").textContent = "Click map to set location"; } else { const d = await r.json().catch(() => ({})); toast(d.error || "Failed to reset", "error"); } } catch (e) { toast("Connection error", "error"); }
+/** Put the marker on a place. In teleport mode the phone goes there too. */
+function goTo(lat, lon, zoom = 15) {
+    if (!isPlace(lat, lon)) return toast("That place is not on the map", "error");
+    if (zoom) map.flyTo([lat, lon], zoom, { duration: 1 });
+    placeMarker(lat, lon);
+    if (teleportMode) attempt(() => warp({ lat, lon }));
 }
 
-// ── Undo ────────────────────────────────────────────────────
-function storePreviousLocation() { const lat = parseFloat($("lat-input").value), lon = parseFloat($("lon-input").value); if (!isNaN(lat) && !isNaN(lon)) { previousLocation = { lat, lon }; $("btn-undo").disabled = false; $("btn-undo").title = "Undo to " + lat.toFixed(4) + ", " + lon.toFixed(4); } }
-async function undoTeleport() {
-    if (!previousLocation) return toast("No previous location", "error");
-    try { const r = await fetch("/api/location/set", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(previousLocation) }); if (r.ok) { toast("Undone \u2014 back to " + previousLocation.lat.toFixed(4) + ", " + previousLocation.lon.toFixed(4)); placeMarker(previousLocation.lat, previousLocation.lon); map.flyTo([previousLocation.lat, previousLocation.lon], map.getZoom(), { duration: 0.8 }); previousLocation = null; $("btn-undo").disabled = true; $("btn-undo").title = "No previous location"; } } catch (e) { toast("Undo failed", "error"); }
+function placeMarker(lat, lon) {
+    if (marker) marker.setLatLng([lat, lon]);
+    else {
+        const icon = L.divIcon({ className: "neon-marker-container", html: '<div class="neon-marker"><div class="neon-marker-pulse"></div><div class="neon-marker-dot"></div></div>', iconSize: [20, 20], iconAnchor: [10, 10] });
+        marker = L.marker([lat, lon], { icon, keyboard: false }).addTo(map);
+    }
+    showCoords(lat, lon);
+    updateRouteButtons();
 }
 
-// ── Paste ───────────────────────────────────────────────────
+function clearMarker() {
+    marker?.remove();
+    marker = null;
+    $("lat-input").value = $("lon-input").value = "";
+    $("coord-text").textContent = "Click map to set location";
+    updateRouteButtons();
+}
+
+function showCoords(lat, lon) {
+    // The boxes always hold decimals, because every button reads them. The format only changes the text above.
+    $("lat-input").value = lat.toFixed(6);
+    $("lon-input").value = lon.toFixed(6);
+    $("coord-text").textContent = coordFormat === "dms" ? toDMS(lat, "N", "S") + " " + toDMS(lon, "E", "W") : lat.toFixed(6) + ", " + lon.toFixed(6);
+}
+
+function toDMS(degrees, positive, negative) {
+    const tenths = Math.round(Math.abs(degrees) * 36000);
+    const d = Math.floor(tenths / 36000), m = Math.floor(tenths % 36000 / 600), s = (tenths % 600 / 10).toFixed(1);
+    return d + "\u00B0" + m + "'" + s + '"' + (degrees >= 0 ? positive : negative);
+}
+
+function toggleCoordFormat() {
+    coordFormat = coordFormat === "dd" ? "dms" : "dd";
+    localStorage.setItem("coord_fmt", coordFormat);
+    $("btn-coord-fmt").textContent = coordFormat.toUpperCase();
+    if (marker) showCoords(marker.getLatLng().lat, marker.getLatLng().lng);
+}
+
+function toggleTeleport() {
+    teleportMode = !teleportMode;
+    $("btn-teleport").classList.toggle("active", teleportMode);
+    $("btn-teleport").setAttribute("aria-pressed", teleportMode);
+    toast(teleportMode ? "Teleport is on. Click the map to move there at once." : "Teleport is off");
+}
+
 async function pasteCoords() {
-    try { const text = await navigator.clipboard.readText(); let lat, lon; const urlMatch = text.match(/@(-?\d+\.?\d*),(-?\d+\.?\d*)/); const coordMatch = text.match(/(-?\d+\.?\d*)[,\s]+(-?\d+\.?\d*)/); if (urlMatch) { lat = parseFloat(urlMatch[1]); lon = parseFloat(urlMatch[2]); } else if (coordMatch) { lat = parseFloat(coordMatch[1]); lon = parseFloat(coordMatch[2]); } if (lat != null && lon != null && !isNaN(lat) && !isNaN(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180) { updateCoordInputs(lat, lon); map.flyTo([lat, lon], 15, { duration: 1 }); placeMarker(lat, lon); toast("Pasted: " + lat.toFixed(4) + ", " + lon.toFixed(4)); } else { toast("No valid coordinates in clipboard", "error"); } } catch (e) { toast("Clipboard access denied", "error"); }
+    let text;
+    try { text = await navigator.clipboard.readText(); } catch (e) { throw new Error("The app may not read the clipboard"); }
+    const found = text.match(/@(-?\d+\.?\d*),(-?\d+\.?\d*)/) || text.match(/(-?\d+\.?\d*)[,\s]+(-?\d+\.?\d*)/);
+    const lat = parseFloat(found?.[1]), lon = parseFloat(found?.[2]);
+    if (!isPlace(lat, lon)) throw new Error("No coordinates in the clipboard");
+    map.flyTo([lat, lon], 15, { duration: 1 });
+    placeMarker(lat, lon);
+    toast("Pasted " + short({ lat, lon }));
 }
 
-// ── Search ──────────────────────────────────────────────────
-function onSearchInput(e) { const q = e.target.value.trim(); clearTimeout(searchTimeout); if (q.length < 2) { $("search-results").classList.remove("visible"); return; } searchTimeout = setTimeout(() => doSearch(q), 250); }
-
-function onSearchKeydown(e) {
-    const results = $("search-results"), items = results.querySelectorAll(".search-item");
-    if (!items.length || !results.classList.contains("visible")) { if (e.key === "Escape") { results.classList.remove("visible"); searchHighlightIndex = -1; } return; }
-    if (e.key === "ArrowDown") { e.preventDefault(); searchHighlightIndex = Math.min(searchHighlightIndex + 1, items.length - 1); updateSearchHighlight(items); }
-    else if (e.key === "ArrowUp") { e.preventDefault(); searchHighlightIndex = Math.max(searchHighlightIndex - 1, 0); updateSearchHighlight(items); }
-    else if (e.key === "Enter" && searchHighlightIndex >= 0) { e.preventDefault(); items[searchHighlightIndex]?.click(); searchHighlightIndex = -1; }
-    else if (e.key === "Escape") { results.classList.remove("visible"); searchHighlightIndex = -1; }
+// ── Moving the phone there ───────────────────────────────────
+async function warp(place) {
+    const { warning } = await post("/api/location/set", place);
+    placeMarker(place.lat, place.lon);
+    toast("Location set: " + short(place));
+    if (warning) toast(warning, "warning");
+    loadRecent();
 }
 
-function updateSearchHighlight(items) { items.forEach((item, i) => { item.classList.toggle("highlighted", i === searchHighlightIndex); if (i === searchHighlightIndex) item.scrollIntoView({ block: "nearest" }); }); }
+async function undo() {
+    const place = shown.undo;
+    await post("/api/location/undo");
+    placeMarker(place.lat, place.lon);
+    map.flyTo([place.lat, place.lon], map.getZoom(), { duration: 0.8 });
+    toast("Back to " + short(place));
+}
 
-async function doSearch(q) {
-    searchHighlightIndex = -1;
-    try {
-        const r = await fetch("/api/search?q=" + encodeURIComponent(q));
-        const results = await r.json();
-        const c = $("search-results");
-        if (!Array.isArray(results) || !results.length) { c.classList.remove("visible"); return; }
-        c.textContent = "";
-        results.forEach(res => {
-            const item = document.createElement("div");
-            item.className = "search-item";
-            item.dataset.lat = res.lat; item.dataset.lon = res.lon;
-            const iconDiv = document.createElement("div");
-            iconDiv.className = "search-item-icon";
-            iconDiv.innerHTML = SEARCH_ICON_SVG; // Static SVG, no user data
-            const textDiv = document.createElement("div");
-            textDiv.className = "search-item-text";
-            textDiv.textContent = res.display_name;
-            item.appendChild(iconDiv); item.appendChild(textDiv);
-            item.addEventListener("click", () => { const lat = parseFloat(item.dataset.lat), lon = parseFloat(item.dataset.lon); map.flyTo([lat, lon], 16, { duration: 1.2 }); placeMarker(lat, lon); c.classList.remove("visible"); $("search-input").value = res.display_name; if (teleportMode) teleportTo(lat, lon); });
-            item.addEventListener("mouseenter", () => { searchHighlightIndex = Array.from(c.querySelectorAll(".search-item")).indexOf(item); updateSearchHighlight(c.querySelectorAll(".search-item")); });
-            c.appendChild(item);
+async function reset() {
+    await post("/api/location/clear");
+    clearMarker();
+    toast("Reset to real GPS");
+}
+
+// ── Search ───────────────────────────────────────────────────
+function setUpSearch() {
+    const input = $("search-input");
+    input.addEventListener("input", () => {
+        clearTimeout(searchTimer);
+        if (input.value.trim().length < 2) return hideSearch();
+        searchTimer = setTimeout(() => search(false), 250);
+    });
+    input.addEventListener("focus", () => { if ($("search-results").children.length) $("search-results").classList.add("visible"); });
+    input.addEventListener("keydown", e => {
+        const items = [...$("search-results").querySelectorAll(".search-item")];
+        if (e.key === "ArrowDown") highlight(items, Math.min(searchHighlight + 1, items.length - 1));
+        else if (e.key === "ArrowUp") highlight(items, Math.max(searchHighlight - 1, 0));
+        else if (e.key === "Enter") items[searchHighlight] ? items[searchHighlight].click() : search(true);
+        else return;
+        e.preventDefault();
+    });
+}
+
+function hideSearch() {
+    $("search-results").classList.remove("visible");
+    searchHighlight = -1;
+}
+
+function highlight(items, index) {
+    searchHighlight = index;
+    items.forEach((item, i) => item.classList.toggle("highlighted", i === index));
+    items[index]?.scrollIntoView({ block: "nearest" });
+}
+
+/** While someone types this stays quiet. Enter asks more places, and always gives an answer. */
+async function search(enter) {
+    clearTimeout(searchTimer);
+    const input = $("search-input"), box = $("search-results"), query = input.value.trim();
+    if (!query) return;
+    let results = [], failed = null;
+    try { results = await get("/api/search?q=" + encodeURIComponent(query) + (enter ? "&enter=1" : "")); } catch (e) { failed = e.message; }
+    if (query !== input.value.trim()) return;
+    hideSearch();
+    box.replaceChildren(...results.map(result => {
+        const item = element("button", "search-item"), icon = element("div", "search-item-icon");
+        icon.innerHTML = PIN_SVG;
+        item.append(icon, element("div", "search-item-text", result.display_name));
+        item.addEventListener("click", () => {
+            hideSearch();
+            input.value = result.display_name;
+            goTo(result.lat, result.lon, 16);
         });
-        c.classList.add("visible");
-    } catch (e) {}
+        return item;
+    }));
+    if (!results.length && enter) box.append(element("div", "empty-state", failed || "No places found"));
+    box.classList.toggle("visible", box.children.length > 0);
 }
 
-// ── Device polling ──────────────────────────────────────────
-let wasConnected = false;
-let _autoConnectAttempted = false;
-async function pollDevice() {
-    try {
-        const r = await fetch("/api/device"); const d = await r.json(); const dot = $("device-dot");
-        if (d.connected) {
-            dot.classList.add("connected"); const ct = d.connection_type || "USB";
-            $("device-label").textContent = d.name || "iPhone";
-            $("dev-ios").textContent = d.ios_version || "--"; $("dev-model").textContent = d.model || "--"; $("dev-udid").textContent = d.udid || "--";
-            const cb = $("dev-conn"); cb.textContent = ct; cb.className = "conn-badge " + ct.toLowerCase();
-            $("device-info-compact")?.classList.remove("hidden"); $("setup-guide")?.classList.add("hidden");
-            if ($("status-conn-text")) $("status-conn-text").textContent = ct;
-            if (!wasConnected) { wasConnected = true; toast("iPhone connected (" + ct + ")"); }
-        } else {
-            dot.classList.remove("connected"); $("device-label").textContent = "No device";
-            $("device-info-compact")?.classList.add("hidden"); $("setup-guide")?.classList.remove("hidden");
-            if ($("status-conn-text")) $("status-conn-text").textContent = "--"; wasConnected = false;
-            // Auto-connect on first poll if tunnel is running
-            if (!_autoConnectAttempted) { _autoConnectAttempted = true; autoConnect(); }
+// ── Lists of saved things ────────────────────────────────────
+/** Rows of {name, detail, title, pick, drop}: a button to use one, and a button to delete it. */
+function fillList(id, rows, emptyText) {
+    $(id).replaceChildren(...rows.map(row => {
+        const item = element("div", "saved-item"), main = element(row.pick ? "button" : "div", "saved-pick");
+        main.append(element("span", "saved-name", row.name));
+        if (row.detail) main.append(element("span", "saved-coords", row.detail));
+        if (row.title) main.title = row.title;
+        if (row.pick) main.addEventListener("click", row.pick);
+        item.append(main);
+        if (row.drop) {
+            const button = element("button", "saved-del", "\u00D7");
+            button.title = "Delete";
+            button.setAttribute("aria-label", "Delete " + row.name);
+            button.addEventListener("click", () => attempt(async () => {
+                const place = [...$(id).children].indexOf(item);
+                await row.drop();
+                toast('Deleted "' + row.name + '"');
+                const left = $(id).querySelectorAll(".saved-del");
+                left[Math.min(place, left.length - 1)]?.focus();
+            }));
+            item.append(button);
         }
-    } catch (e) {}
+        return item;
+    }));
+    if (!rows.length) $(id).append(element("div", "empty-state", emptyText));
 }
 
-async function autoConnect() {
+async function loadList(id, path, emptyText, toRow, keep = () => true) {
     try {
-        const r = await fetch("/api/tunnel/status"); const d = await r.json();
-        if (!d.running) return;
-        if ($("connect-status")) $("connect-status").textContent = "Auto-connecting...";
-        await connectDevice(false);
-    } catch (e) {}
+        fillList(id, (await get(path)).map(toRow).filter(keep), emptyText);
+    } catch (e) {
+        $(id).replaceChildren(element("div", "empty-state", e.message));
+    }
 }
 
-// ── Connection ──────────────────────────────────────────────
-async function connectDevice(wifi = false, udid = null) {
-    const status = $("connect-status"), btnU = $("btn-connect"), btnW = $("btn-connect-wifi");
-    const origU = btnU?.textContent, origW = btnW?.textContent;
-    if (btnU) { btnU.disabled = true; btnU.classList.add("btn-loading"); }
-    if (btnW) { btnW.disabled = true; btnW.classList.add("btn-loading"); }
-    if (wifi && btnW) btnW.textContent = "Connecting...";
-    else if (btnU) btnU.textContent = "Connecting...";
-    if (status) status.textContent = wifi ? "Scanning for WiFi device..." : "Scanning for USB device...";
-    try { const r = await fetch("/api/device/connect", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ wifi, udid }) }); const d = await r.json(); if (r.ok) { toast("Connected via " + d.connection_type); if (status) status.textContent = ""; pollDevice(); } else { toast(d.error || "Failed", "error"); if (status) status.textContent = d.error || "Failed"; } } catch (e) { toast("Connection error", "error"); if (status) status.textContent = "Error"; } finally { if (btnU) { btnU.disabled = false; btnU.classList.remove("btn-loading"); btnU.textContent = origU; } if (btnW) { btnW.disabled = false; btnW.classList.remove("btn-loading"); btnW.textContent = origW; } }
+function near(place) { return isPlace(place.lat, place.lon) ? place.lat.toFixed(2) + ", " + place.lon.toFixed(2) : "--"; }
+
+/** The file keeps every visit. The list shows each place once, newest first. */
+function loadRecent() {
+    const seen = new Set();
+    return loadList("recent-list", "/api/history", "No recent locations", h => ({
+        name: isPlace(h.lat, h.lon) ? short(h) : "--", detail: timeAgo(h.ts), pick: () => goTo(h.lat, h.lon),
+    }), row => !seen.has(row.name) && seen.add(row.name));
 }
 
-// ── Multi-device ────────────────────────────────────────────
-async function toggleDeviceDropdown() {
-    const dd = $("device-dropdown");
-    if (!dd.classList.contains("hidden")) { dd.classList.add("hidden"); return; }
-    try {
-        const r = await fetch("/api/devices"); const devices = await r.json(); const list = $("device-dropdown-list");
-        list.textContent = "";
-        if (!devices.length) { const e = document.createElement("div"); e.className = "empty-state"; e.style.padding = "10px"; e.textContent = "No devices found"; list.appendChild(e); }
-        else { devices.forEach(dev => { const opt = document.createElement("div"); opt.className = "device-option"; const u = document.createElement("span"); u.className = "mono"; u.textContent = dev.udid.substring(0, 12) + "..."; opt.appendChild(u); dev.connection_types.forEach(t => { const b = document.createElement("span"); b.className = "conn-badge " + t.toLowerCase(); b.textContent = t; opt.appendChild(b); }); opt.addEventListener("click", async () => { await connectDevice(!dev.connection_types.includes("USB"), dev.udid); dd.classList.add("hidden"); }); list.appendChild(opt); }); }
-        const badge = $("device-badge"), rect = badge.getBoundingClientRect();
-        dd.style.top = (rect.bottom + 4) + "px"; dd.style.right = (window.innerWidth - rect.right) + "px";
-        dd.classList.remove("hidden");
-    } catch (e) { toast("Failed to load devices", "error"); }
+function timeAgo(seconds) {
+    const s = Date.now() / 1000 - seconds;
+    if (s < 60) return "just now";
+    if (s < 3600) return Math.floor(s / 60) + "m ago";
+    if (s < 86400) return Math.floor(s / 3600) + "h ago";
+    return Math.floor(s / 86400) + "d ago";
 }
 
-// ── Recent ──────────────────────────────────────────────────
-function addToRecent(lat, lon) { const entry = { lat: +lat.toFixed(6), lon: +lon.toFixed(6), ts: Date.now() }; recentLocations = recentLocations.filter(r => Math.abs(r.lat - entry.lat) > 0.0005 || Math.abs(r.lon - entry.lon) > 0.0005); recentLocations.unshift(entry); recentLocations = recentLocations.slice(0, 15); localStorage.setItem("recent", JSON.stringify(recentLocations)); renderRecent(); }
-function clearRecent() { recentLocations = []; localStorage.setItem("recent", "[]"); renderRecent(); toast("History cleared"); }
-function renderRecent() { const c = $("recent-list"); c.textContent = ""; if (!recentLocations.length) { const e = document.createElement("div"); e.className = "empty-state"; e.textContent = "No recent locations"; c.appendChild(e); return; } recentLocations.forEach(r => { const item = document.createElement("div"); item.className = "saved-item"; item.dataset.lat = r.lat; item.dataset.lon = r.lon; const n = document.createElement("span"); n.className = "saved-name"; n.textContent = r.lat.toFixed(4) + ", " + r.lon.toFixed(4); const co = document.createElement("span"); co.className = "saved-coords"; co.textContent = timeAgo(r.ts); item.appendChild(n); item.appendChild(co); item.addEventListener("click", () => { map.flyTo([r.lat, r.lon], 15, { duration: 1 }); placeMarker(r.lat, r.lon); if (teleportMode) teleportTo(r.lat, r.lon); }); c.appendChild(item); }); }
-function timeAgo(ts) { const s = Math.floor((Date.now() - ts) / 1000); if (s < 60) return "just now"; if (s < 3600) return Math.floor(s / 60) + "m ago"; if (s < 86400) return Math.floor(s / 3600) + "h ago"; return Math.floor(s / 86400) + "d ago"; }
-
-// ── Popular ─────────────────────────────────────────────────
-function renderPopular() { const c = $("popular-list"); c.textContent = ""; POPULAR.forEach(p => { const item = document.createElement("div"); item.className = "saved-item"; const n = document.createElement("span"); n.className = "saved-name"; n.textContent = p.name; item.appendChild(n); item.addEventListener("click", () => { map.flyTo([p.lat, p.lon], 15, { duration: 1.2 }); placeMarker(p.lat, p.lon); if (teleportMode) teleportTo(p.lat, p.lon); }); c.appendChild(item); }); }
-
-// ── Saved locations ─────────────────────────────────────────
-async function loadSaved() {
-    try { const r = await fetch("/api/saved"); const locs = await r.json(); const c = $("saved-list"); c.textContent = "";
-    if (!locs.length) { const e = document.createElement("div"); e.className = "empty-state"; e.textContent = "No saved locations"; c.appendChild(e); return; }
-    locs.forEach(l => { const item = document.createElement("div"); item.className = "saved-item"; item.dataset.lat = l.lat; item.dataset.lon = l.lon; const n = document.createElement("span"); n.className = "saved-name"; n.textContent = l.name; const co = document.createElement("span"); co.className = "saved-coords"; co.textContent = l.lat.toFixed(2) + ", " + l.lon.toFixed(2); const del = document.createElement("button"); del.className = "saved-del"; del.title = "Delete"; del.textContent = "\u00D7"; del.addEventListener("click", async e => { e.stopPropagation(); await fetch("/api/saved/" + encodeURIComponent(l.name), { method: "DELETE" }); loadSaved(); toast('Deleted "' + l.name + '"'); }); item.appendChild(n); item.appendChild(co); item.appendChild(del); item.addEventListener("click", e => { if (e.target.classList.contains("saved-del")) return; map.flyTo([l.lat, l.lon], 15, { duration: 1 }); placeMarker(l.lat, l.lon); if (teleportMode) teleportTo(l.lat, l.lon); }); c.appendChild(item); });
-    } catch (e) {}
+function loadSaved() {
+    return loadList("saved-list", "/api/saved", "No saved locations", p => ({
+        name: p.name, detail: near(p), pick: () => goTo(p.lat, p.lon),
+        drop: async () => { await remove("/api/saved/" + encodeURIComponent(p.name)); await loadSaved(); },
+    }));
 }
 
-// ── Inline save form ────────────────────────────────────────
-function showSaveForm() { const lat = parseFloat($("lat-input").value), lon = parseFloat($("lon-input").value); if (isNaN(lat) || isNaN(lon)) return toast("Place a marker first", "error"); $("save-form").classList.remove("hidden"); $("save-name").value = ""; $("save-name").focus(); }
-async function confirmSaveLocation() { const name = $("save-name").value.trim(); if (!name) return toast("Enter a name", "error"); const lat = parseFloat($("lat-input").value), lon = parseFloat($("lon-input").value); const cat = document.querySelector(".cat-pill.active")?.dataset.cat || "default"; try { const r = await fetch("/api/saved", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, lat, lon, category: cat }) }); if (r.ok) { loadSaved(); toast('Saved "' + name + '"'); $("save-form").classList.add("hidden"); } else { const d = await r.json(); toast(d.error || "Failed", "error"); } } catch (e) { toast("Connection error", "error"); } }
+function loadSchedules() {
+    return loadList("schedule-list", "/api/schedules", "No schedules", s => ({
+        name: s.name, detail: s.time + " " + dayNames(s.days || []), title: near(s),
+        drop: async () => { await remove("/api/schedules/" + encodeURIComponent(s.id)); await loadSchedules(); },
+    }));
+}
 
-// ── Route / Movement ────────────────────────────────────────
-function addRoutePoint(lat, lng) { routePoints.push({ lat, lng }); const m = L.circleMarker([lat, lng], { radius: 6, color: "#8B5CF6", fillColor: "#8B5CF6", fillOpacity: 1, weight: 0 }).addTo(map); m.bindTooltip(String(routePoints.length), { permanent: true, direction: "center", className: "route-label" }); routeMarkers.push(m); if (routePoints.length >= 2) { if (routeLine) map.removeLayer(routeLine); routeLine = L.polyline(routePoints.map(p => [p.lat, p.lng]), { color: "#8B5CF6", weight: 2, dashArray: "8 6", opacity: 0.6 }).addTo(map); } updateRouteUI(); }
-function clearRoutePoints() { routePoints = []; routeMarkers.forEach(m => map.removeLayer(m)); routeMarkers = []; if (routeLine) { map.removeLayer(routeLine); routeLine = null; } if (routeDisplayLine) { map.removeLayer(routeDisplayLine); routeDisplayLine = null; } if (routeTraveledLine) { map.removeLayer(routeTraveledLine); routeTraveledLine = null; } updateRouteUI(); $("route-progress").classList.add("hidden"); }
-function updateRouteUI() { $("btn-route-start").disabled = routePoints.length < 2; $("route-hint").textContent = routePoints.length > 0 ? routePoints.length + " point" + (routePoints.length > 1 ? "s" : "") + " \u2014 shift+click to add more" : "Shift+click map to add route points"; }
+function dayNames(days) {
+    const joined = days.join(" ");
+    if (days.length === 7) return "Every day";
+    if (joined === "mon tue wed thu fri") return "Weekdays";
+    if (joined === "sat sun") return "Weekends";
+    return days.map(d => d[0].toUpperCase() + d[1]).join(" ");
+}
+
+function loadProfiles() {
+    return loadList("profile-list", "/api/profiles", "No profiles", p => ({
+        name: p.name, detail: near(p),
+        pick: () => attempt(async () => {
+            const profile = await post("/api/profiles/" + encodeURIComponent(p.name) + "/load");
+            useSettings(profile.speed, profile.route_mode);
+            if (isPlace(profile.lat, profile.lon)) {
+                placeMarker(profile.lat, profile.lon);
+                map.flyTo([profile.lat, profile.lon], 15);
+            }
+            toast('Profile "' + p.name + '" loaded');
+        }),
+        drop: async () => { await remove("/api/profiles/" + encodeURIComponent(p.name)); await loadProfiles(); },
+    }));
+}
+
+function loadRoutes() {
+    return loadList("route-history-list", "/api/routes", "No saved routes", r => ({
+        name: r.name, detail: Number.isFinite(r.distance_km) ? r.distance_km.toFixed(1) + " km" : "",
+        pick: () => {
+            const points = Array.isArray(r.waypoints) ? r.waypoints : [];
+            if (points.length < 2 || !points.every(p => isPlace(p.lat, p.lng))) return toast("That route has points that are not on the map", "error");
+            setRoute(points, { track: r.track, distance: r.distance_km });
+            useSettings(r.speed, r.mode);
+            map.flyTo([points[0].lat, points[0].lng], 14);
+            toast('Loaded "' + r.name + '"');
+        },
+        drop: async () => { await remove("/api/routes/" + encodeURIComponent(r.id)); await loadRoutes(); },
+    }));
+}
+
+// ── Forms inside the panels ──────────────────────────────────
+function setUpForm(name, opener, check, save) {
+    const form = $(name + "-form"), field = $(name + "-name");
+    const close = () => { form.classList.add("hidden"); $(opener).focus(); };
+    form.close = close;
+    onClick(opener, () => {
+        check();
+        form.classList.remove("hidden");
+        field.value = "";
+        field.focus();
+        form.scrollIntoView({ block: "nearest" });
+    });
+    $("btn-" + name + "-cancel").addEventListener("click", close);
+    onClick("btn-" + name + "-confirm", async () => { await save(field.value); close(); });
+}
+
+async function savePlace(name) {
+    await post("/api/saved", { name, ...chosenPlace(), category: document.querySelector(".cat-pill.active").dataset.cat });
+    toast('Saved "' + name.trim() + '"');
+    loadSaved();
+}
+
+async function saveSchedule(name) {
+    const days = [...document.querySelectorAll(".day-pill.active")].map(b => b.dataset.day);
+    await post("/api/schedules", { name, ...chosenPlace(), time: $("schedule-time").value, days });
+    toast("Schedule added");
+    loadSchedules();
+}
+
+async function saveProfile(name) {
+    let place = { lat: null, lon: null };
+    try { place = chosenPlace(); } catch (e) { /* a profile can hold only the speed and mode */ }
+    await post("/api/profiles", { name, ...place, speed: speed(), route_mode: $("route-mode").value });
+    toast('Profile "' + name.trim() + '" saved');
+    loadProfiles();
+}
+
+// ── Speed ────────────────────────────────────────────────────
+function speed() { return parseFloat($("speed-input").value); }
+
+function setSpeed(value) {
+    $("speed-input").value = value;
+    const buttons = [...document.querySelectorAll(".seg-btn")];
+    choose(buttons, buttons.find(b => parseFloat(b.dataset.speed) === speed()));
+    $("status-speed-text").textContent = (speed() || 0) + " km/h";
+}
+
+/** Bring back what was saved. Older saves may lack one or both. */
+function useSettings(savedSpeed, mode) {
+    if (savedSpeed > 0) setSpeed(savedSpeed);
+    if ([...$("route-mode").options].some(o => o.value === mode)) $("route-mode").value = mode;
+}
+
+// ── Routes ───────────────────────────────────────────────────
+/** Show these points as the route. A track is already a path, so it is followed as it is. */
+function setRoute(points, { track = false, path = null, distance = 0 } = {}) {
+    route = { points, track: Boolean(track), path, distance };
+    routeLayer.clearLayers();
+    const line = path || points.map(p => [p.lat, p.lng]);
+    if (line.length > 1) L.polyline(line, path ? { color: "#8B5CF6", weight: 3, opacity: 0.6 } : { color: "#8B5CF6", weight: 2, dashArray: "8 6", opacity: 0.6 }).addTo(routeLayer);
+    points.forEach((p, i) => {
+        if (route.track && i > 0 && i < points.length - 1) return;
+        L.circleMarker([p.lat, p.lng], { radius: 6, color: "#8B5CF6", fillColor: "#8B5CF6", fillOpacity: 1, weight: 0 })
+            .bindTooltip(String(i + 1), { permanent: true, direction: "center", className: "route-label" }).addTo(routeLayer);
+    });
+    $("route-hint").textContent = !points.length ? "Shift+click map to add route points"
+        : points.length + (points.length > 1 ? " points" : " point") + ". Shift+click to add more";
+    show("btn-route-save", false);
+    updateRouteButtons();
+}
+
+/** The line, the points or the marker, whichever is on the map. */
+function onScreen() {
+    if (route.path) return { waypoints: route.path.map(([lat, lng]) => ({ lat, lng })), track: true };
+    if (route.points.length) return { waypoints: route.points, track: route.track };
+    return { waypoints: marker ? [marker.getLatLng()] : [], track: false };
+}
+
+function updateRouteButtons() {
+    $("btn-route-start").disabled = route.points.length < 2 || findingRoads || shown?.moving === "route";
+    $("btn-gpx-export").disabled = !onScreen().waypoints.length;
+}
 
 async function startRoute() {
-    if (routePoints.length < 2) return; const speed = parseInt($("speed-input").value, 10) || selectedSpeed; const mode = $("route-mode").value; const randomize = $("speed-randomize").checked;
-    try { const r = await fetch("/api/route/start", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ waypoints: routePoints, speed, mode, randomize_speed: randomize }) }); const d = await r.json(); if (!r.ok) return toast(d.error || "Route failed", "error");
-    routeDistanceKm = d.distance_km || 0;
-    if (d.coordinates) { if (routeLine) map.removeLayer(routeLine); routeDisplayLine = L.polyline(d.coordinates.map(c => [c[1], c[0]]), { color: "#8B5CF6", weight: 3, opacity: 0.6 }).addTo(map); }
-    $("btn-route-start").disabled = true; $("btn-route-stop").disabled = false; $("btn-route-pause").classList.remove("hidden"); $("btn-route-resume").classList.add("hidden"); $("route-progress").classList.remove("hidden");
-    toast("Route started: " + d.distance_km + " km (" + mode + ")"); routePolling = setInterval(pollRoute, 1000); startMovementTracking();
-    } catch (e) { toast("Route error", "error"); }
-}
-
-async function stopRoute() { try { await fetch("/api/route/stop", { method: "POST" }); endRoute(); toast("Route stopped"); } catch (e) { toast("Failed", "error"); } }
-async function pauseRoute() { try { await fetch("/api/route/pause", { method: "POST" }); $("btn-route-pause").classList.add("hidden"); $("btn-route-resume").classList.remove("hidden"); toast("Route paused"); } catch (e) { toast("Failed", "error"); } }
-async function resumeRoute() { try { await fetch("/api/route/resume", { method: "POST" }); $("btn-route-resume").classList.add("hidden"); $("btn-route-pause").classList.remove("hidden"); toast("Route resumed"); } catch (e) { toast("Failed", "error"); } }
-
-async function pollRoute() {
-    try { const r = await fetch("/api/route/status"); if (!r.ok) { endRoute(); return; } const d = await r.json();
-    $("progress-bar").style.width = d.progress_pct + "%"; $("route-pct").textContent = Math.round(d.progress_pct) + "%";
-    if ($("status-route")) { $("status-route").classList.remove("hidden"); const rem = routeDistanceKm * (1 - d.progress_pct / 100); const eta = d.speed_kmh > 0 ? Math.round((rem / d.speed_kmh) * 60) : 0; $("status-route-text").textContent = rem.toFixed(1) + " km | ETA " + eta + "m | " + Math.round(d.progress_pct) + "%"; }
-    if (!d.active) { endRoute(); toast("Route completed"); if ($("btn-route-save")) $("btn-route-save").style.display = ""; }
-    } catch (e) {}
-}
-
-function endRoute() { clearInterval(routePolling); routePolling = null; $("btn-route-start").disabled = false; $("btn-route-stop").disabled = true; $("btn-route-pause").classList.add("hidden"); $("btn-route-resume").classList.add("hidden"); $("route-progress").classList.add("hidden"); if ($("status-route")) $("status-route").classList.add("hidden"); if (routeTraveledLine) { map.removeLayer(routeTraveledLine); routeTraveledLine = null; } stopMovementTracking(); }
-
-// ── Live tracking ───────────────────────────────────────────
-function startMovementTracking() { if (movementPolling) return; movementPolling = setInterval(pollPosition, 500); }
-function stopMovementTracking() { if (movementPolling) { clearInterval(movementPolling); movementPolling = null; } trailPoints = []; }
-async function pollPosition() { try { const r = await fetch("/api/location/current"); if (!r.ok) return; const loc = await r.json(); placeMarker(loc.lat, loc.lon); if (followMode) map.panTo([loc.lat, loc.lon], { animate: true, duration: 0.3 }); } catch (e) {} }
-
-// ── GPX ─────────────────────────────────────────────────────
-async function importGPX() { const file = $("gpx-file").files[0]; if (!file) return; const fd = new FormData(); fd.append("file", file); try { const r = await fetch("/api/gpx/import", { method: "POST", body: fd }); const d = await r.json(); if (!r.ok) return toast(d.error || "Import failed", "error"); clearRoutePoints(); d.waypoints.forEach(wp => addRoutePoint(wp.lat, wp.lng)); if (d.waypoints.length > 0) map.flyTo([d.waypoints[0].lat, d.waypoints[0].lng], 14); toast("Imported " + d.count + " waypoints"); } catch (e) { toast("Import failed", "error"); } $("gpx-file").value = ""; }
-function exportGPX() { window.open("/api/gpx/export?name=Route", "_blank"); toast("GPX exported"); }
-
-// ── Joystick ────────────────────────────────────────────────
-const _keyMap = { w: "n", a: "w", s: "s", d: "e", arrowup: "n", arrowdown: "s", arrowleft: "w", arrowright: "e" };
-let _activeKeys = new Set();
-function onKeyDown(e) {
-    if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA" || e.target.tagName === "SELECT") return;
-    if (e.key === "?" || (e.key === "/" && e.shiftKey)) { e.preventDefault(); toggleShortcuts(); return; }
-    if (e.key.toLowerCase() === "t") { e.preventDefault(); toggleTeleport(); return; }
-    if (e.key.toLowerCase() === "g") { e.preventDefault(); toggleTips(); return; }
-    if (e.key === "Escape") { document.querySelectorAll(".inline-form:not(.hidden)").forEach(f => f.classList.add("hidden")); if (!$("shortcuts-overlay").classList.contains("hidden")) toggleShortcuts(); if (!$("tips-overlay").classList.contains("hidden")) toggleTips(); return; }
-    if (e.key === "+" || e.key === "=") { map.zoomIn(); return; }
-    if (e.key === "-") { map.zoomOut(); return; }
-    const dir = _keyMap[e.key.toLowerCase()]; if (!dir) return; e.preventDefault(); _activeKeys.add(dir); const combined = _combineDirections(); if (combined) joystickMove(combined);
-}
-function onKeyUp(e) { const dir = _keyMap[e.key.toLowerCase()]; if (!dir) return; _activeKeys.delete(dir); if (_activeKeys.size === 0) joystickStop(); else { const combined = _combineDirections(); if (combined) joystickMove(combined); } }
-function _combineDirections() { const has = d => _activeKeys.has(d); if (has("n") && has("e")) return "ne"; if (has("n") && has("w")) return "nw"; if (has("s") && has("e")) return "se"; if (has("s") && has("w")) return "sw"; if (has("n")) return "n"; if (has("s")) return "s"; if (has("e")) return "e"; if (has("w")) return "w"; return null; }
-
-async function joystickMove(direction) { const speed = parseInt($("speed-input").value, 10) || selectedSpeed; document.querySelectorAll(".joy-btn").forEach(b => b.classList.remove("active")); const btn = document.querySelector('.joy-btn[data-dir="' + direction + '"]'); if (btn) btn.classList.add("active"); startMovementTracking(); try { await fetch("/api/joystick/move", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ direction, speed }) }); } catch (e) {} }
-async function joystickStop() { document.querySelectorAll(".joy-btn").forEach(b => b.classList.remove("active")); stopMovementTracking(); try { await fetch("/api/joystick/stop", { method: "POST" }); } catch (e) {} }
-
-// ── Wander ──────────────────────────────────────────────────
-async function startWander() { const lat = parseFloat($("lat-input").value), lon = parseFloat($("lon-input").value); if (isNaN(lat) || isNaN(lon)) return toast("Set a location first", "error"); const radius = parseInt($("wander-radius").value, 10) || 200; const speed = parseInt($("speed-input").value, 10) || selectedSpeed; try { const r = await fetch("/api/wander/start", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ lat, lon, radius, speed }) }); const d = await r.json(); if (r.ok) { $("btn-wander-start").disabled = true; $("btn-wander-stop").disabled = false; toast("Wandering within " + radius + "m"); startMovementTracking(); } else toast(d.error || "Failed", "error"); } catch (e) { toast("Error", "error"); } }
-async function stopWander() { try { await fetch("/api/wander/stop", { method: "POST" }); $("btn-wander-start").disabled = false; $("btn-wander-stop").disabled = true; toast("Wander stopped"); stopMovementTracking(); } catch (e) { toast("Error", "error"); } }
-async function generateCircularRoute() { const lat = parseFloat($("lat-input").value), lon = parseFloat($("lon-input").value); if (isNaN(lat) || isNaN(lon)) return toast("Set a location first", "error"); const radius = parseInt($("wander-radius").value, 10) || 200; try { const r = await fetch("/api/route/circular", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ lat, lon, radius }) }); const d = await r.json(); if (r.ok) { clearRoutePoints(); d.waypoints.forEach(wp => addRoutePoint(wp.lat, wp.lng)); toast("Circular route: " + d.count + " points"); } else toast(d.error || "Failed", "error"); } catch (e) { toast("Error", "error"); } }
-
-// ── Cooldown ────────────────────────────────────────────────
-async function pollCooldown() {
-    try { const r = await fetch("/api/cooldown"); const d = await r.json(); const badge = $("cooldown-badge"), timeEl = $("cooldown-time"), bar = $("cooldown-bar");
-    if (d.active) { const mins = Math.floor(d.remaining_seconds / 60), secs = d.remaining_seconds % 60; timeEl.textContent = String(mins).padStart(2, "0") + ":" + String(secs).padStart(2, "0"); const pct = d.total_seconds > 0 ? ((d.total_seconds - d.remaining_seconds) / d.total_seconds * 100) : 0; bar.style.width = pct + "%"; badge.textContent = "WAIT"; badge.className = "cooldown-badge active"; badge.classList.remove("hidden"); }
-    else { timeEl.textContent = "00:00"; bar.style.width = "100%"; badge.textContent = "SAFE"; badge.className = "cooldown-badge"; badge.classList.remove("hidden"); }
-    if ($("status-cooldown-text")) { $("status-cooldown-text").textContent = d.active ? "WAIT" : "SAFE"; $("status-cooldown-text").style.color = d.active ? "var(--red)" : "var(--green)"; }
-    if ($("status-dot")) $("status-dot").classList.toggle("connected", !d.active);
-    } catch (e) {}
-}
-
-// ── Status bar ──────────────────────────────────────────────
-function updateStatusBar() { const speed = parseInt($("speed-input").value, 10) || selectedSpeed; if ($("status-speed-text")) $("status-speed-text").textContent = speed + " km/h"; }
-
-// ── Stealth / Anti-detection ───────────────────────────────
-let _stealthDismissed = false;
-
-async function checkStealth() {
+    const { points, track } = route, mode = $("route-mode").value;
+    findingRoads = true;
+    updateRouteButtons();
     try {
-        const r = await fetch("/api/stealth/check");
-        const d = await r.json();
-        const banner = $("stealth-banner");
-        const stealthPill = $("status-stealth");
-        const stealthText = $("status-stealth-text");
-        const stealthDot = $("status-stealth-dot");
-        // Update status bar pill
-        if (stealthPill) {
-            if (!d.warnings || !d.warnings.length) {
-                stealthText.textContent = "STEALTH"; stealthDot.className = "status-dot connected";
-            } else {
-                const hasHigh = d.warnings.some(w => w.severity === "high");
-                stealthText.textContent = hasHigh ? "EXPOSED" : "RISK";
-                stealthDot.className = "status-dot" + (hasHigh ? "" : " warning");
-            }
+        const started = await post("/api/route/start", { waypoints: points, track, speed: speed(), mode, randomize_speed: $("speed-randomize").checked });
+        if (points === route.points) setRoute(points, { track, path: started.path, distance: started.distance_km });
+        toast("Route started: " + started.distance_km + " km");
+    } finally {
+        findingRoads = false;
+        updateRouteButtons();
+    }
+}
+
+async function saveRoute() {
+    const name = prompt("Name this route:");
+    if (!name?.trim()) return;
+    await post("/api/routes", { name, waypoints: route.points, track: route.track, speed: speed(), mode: $("route-mode").value, distance_km: route.distance });
+    toast('Route "' + name.trim() + '" saved');
+    show("btn-route-save", false);
+    loadRoutes();
+}
+
+async function importGPX() {
+    const file = $("gpx-file").files[0];
+    $("gpx-file").value = "";
+    if (!file) return;
+    const { waypoints, track } = await post("/api/gpx/import", file);
+    setRoute(waypoints, { track });
+    map.flyTo([waypoints[0].lat, waypoints[0].lng], 14);
+    toast("Imported " + waypoints.length + (waypoints.length > 1 ? " points" : " point"));
+}
+
+async function exportGPX() {
+    const answer = await post("/api/gpx/export", onScreen());
+    if (!(answer instanceof Blob)) {
+        if (answer.saved) toast("Route exported");
+        return;
+    }
+    const link = element("a", "");
+    link.href = URL.createObjectURL(answer);
+    link.download = "route.gpx";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+    toast("Your browser is saving route.gpx");
+}
+
+// ── Wander and circle ────────────────────────────────────────
+function radius() { return parseFloat($("wander-radius").value); }
+
+async function startWander() {
+    await post("/api/wander/start", { ...chosenPlace(), radius: radius(), speed: speed() });
+    toast("Wandering within " + radius() + " m");
+}
+
+async function makeCircle() {
+    const { waypoints } = await post("/api/route/circular", { ...chosenPlace(), radius: radius() });
+    setRoute(waypoints);
+    toast("Circle ready. Press Start to walk it.");
+}
+
+// ── Steering ─────────────────────────────────────────────────
+const KEYS = { w: "n", a: "w", s: "s", d: "e", arrowup: "n", arrowdown: "s", arrowleft: "w", arrowright: "e" };
+const heldKeys = new Set();
+let heldPad = null;
+let wantedDirection = null, sentDirection = null, steering = false;
+
+function setUpSteering() {
+    document.querySelectorAll(".joy-btn[data-dir]").forEach(button => {
+        const press = () => { heldPad = button.dataset.dir; steer(); };
+        const release = () => { if (heldPad === button.dataset.dir) { heldPad = null; steer(); } };
+        button.addEventListener("pointerdown", press);
+        ["pointerup", "pointerleave", "pointercancel", "blur"].forEach(type => button.addEventListener(type, release));
+        button.addEventListener("keydown", e => {
+            if (e.key !== "Enter" && e.key !== " ") return;
+            e.preventDefault();
+            if (!e.repeat) press();
+        });
+        button.addEventListener("keyup", e => { if (e.key === "Enter" || e.key === " ") release(); });
+    });
+    onClick("btn-joy-stop", () => { letGo(); return post("/api/joystick/stop"); });
+    document.addEventListener("keyup", e => { if (heldKeys.delete(e.key.toLowerCase())) steer(); });
+    window.addEventListener("blur", letGo);
+}
+
+/** Let go of every key and button, as when the window loses focus and will not see them released. */
+function letGo() {
+    heldKeys.clear();
+    heldPad = null;
+    steer();
+}
+
+function heldDirection() {
+    if (heldPad) return heldPad;
+    const held = new Set([...heldKeys].map(key => KEYS[key]));
+    const ns = held.has("n") ? "n" : held.has("s") ? "s" : "", ew = held.has("e") ? "e" : held.has("w") ? "w" : "";
+    return ns + ew || null;
+}
+
+/** Tell the phone the direction being held. One message at a time, so a stop can never overtake its start. */
+async function steer() {
+    wantedDirection = heldDirection();
+    document.querySelectorAll(".joy-btn").forEach(b => b.classList.toggle("active", b.dataset.dir === wantedDirection));
+    if (steering) return;
+    steering = true;
+    try {
+        while (wantedDirection !== sentDirection) {
+            const direction = wantedDirection;
+            if (direction) await post("/api/joystick/move", { direction, speed: speed() });
+            else await post("/api/joystick/stop");
+            sentDirection = direction;
+            refresh();
         }
-        // Banner
-        if (_stealthDismissed) return;
-        if (!d.warnings || !d.warnings.length) { banner.classList.add("hidden"); return; }
-        const sorted = d.warnings.sort((a, b) => (a.severity === "high" ? -1 : 1));
-        $("stealth-banner-text").textContent = sorted[0].message;
-        banner.classList.remove("hidden");
-        banner.className = "stealth-banner-" + sorted[0].severity;
-        // Client-side timezone check
-        if (d.spoof_location) {
-            const deviceOffsetH = -new Date().getTimezoneOffset() / 60;
-            const targetOffsetH = Math.round(d.spoof_location.lon / 15);
-            if (Math.abs(deviceOffsetH - targetOffsetH) > 1 && !d.warnings.find(w => w.type === "timezone_mismatch")) {
-                toast("Timezone mismatch: your device is UTC" + (deviceOffsetH >= 0 ? "+" : "") + deviceOffsetH + " but target is ~UTC" + (targetOffsetH >= 0 ? "+" : "") + targetOffsetH, "warning");
-            }
-        }
-    } catch (e) {}
+    } catch (e) {
+        sentDirection = wantedDirection; // try again at the next press or release, not in a loop
+        if (!e.skipped) toast(e.message, "error");
+    } finally {
+        steering = false;
+    }
 }
 
-function toggleTips() { $("tips-overlay").classList.toggle("hidden"); }
-function dismissStealthBanner() { $("stealth-banner").classList.add("hidden"); _stealthDismissed = true; }
-
-// ── Profiles ────────────────────────────────────────────────
-async function loadProfiles() {
-    try { const r = await fetch("/api/profiles"); const profiles = await r.json(); const c = $("profile-list"); c.textContent = "";
-    if (!profiles.length) { const e = document.createElement("div"); e.className = "empty-state"; e.textContent = "No profiles"; c.appendChild(e); return; }
-    profiles.forEach(p => { const item = document.createElement("div"); item.className = "saved-item"; const n = document.createElement("span"); n.className = "saved-name"; n.textContent = p.name; const co = document.createElement("span"); co.className = "saved-coords"; co.textContent = (p.lat != null ? p.lat.toFixed(2) : "--") + ", " + (p.lon != null ? p.lon.toFixed(2) : "--"); const del = document.createElement("button"); del.className = "saved-del"; del.title = "Delete"; del.textContent = "\u00D7"; del.addEventListener("click", async e => { e.stopPropagation(); await fetch("/api/profiles/" + encodeURIComponent(p.name), { method: "DELETE" }); loadProfiles(); toast('Deleted "' + p.name + '"'); }); item.appendChild(n); item.appendChild(co); item.appendChild(del); item.addEventListener("click", async e => { if (e.target.classList.contains("saved-del")) return; try { const r2 = await fetch("/api/profiles/" + encodeURIComponent(p.name) + "/load", { method: "POST" }); const d = await r2.json(); if (r2.ok) { toast('Profile "' + p.name + '" loaded'); if (d.profile?.lat != null) { placeMarker(d.profile.lat, d.profile.lon); map.flyTo([d.profile.lat, d.profile.lon], 15); } } else toast(d.error || "Failed", "error"); } catch (e2) { toast("Error", "error"); } }); c.appendChild(item); });
-    } catch (e) {}
+// ── Keyboard ─────────────────────────────────────────────────
+function onKeyDown(e) {
+    const key = e.key.toLowerCase(), open = document.querySelector("dialog[open]");
+    if (open) {
+        if ((open.id === "shortcuts" && key === "?") || (open.id === "notes" && key === "g")) open.close();
+        return;
+    }
+    if (key === "escape") return closeWhatIsOpen();
+    if (e.metaKey || e.ctrlKey || e.altKey) return letGo(); // a Mac does not report letters released while Cmd is down
+    if (e.repeat || e.target.closest("input, select, textarea")) {
+        if (KEYS[key] && !e.target.closest("input, select, textarea")) e.preventDefault();
+        return;
+    }
+    if (KEYS[key]) { heldKeys.add(key); steer(); }
+    else if (key === "?") openDialog("shortcuts");
+    else if (key === "g") openDialog("notes");
+    else if (key === "t") toggleTeleport();
+    else if (key === "+" || key === "=") map.zoomIn();
+    else if (key === "-") map.zoomOut();
+    else return;
+    e.preventDefault();
 }
-function showProfileForm() { $("profile-form").classList.remove("hidden"); $("profile-name").value = ""; $("profile-name").focus(); }
-async function confirmSaveProfile() { const name = $("profile-name").value.trim(); if (!name) return toast("Enter a name", "error"); const lat = parseFloat($("lat-input").value), lon = parseFloat($("lon-input").value); try { const r = await fetch("/api/profiles", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, lat: isNaN(lat) ? null : lat, lon: isNaN(lon) ? null : lon, speed: parseInt($("speed-input").value, 10) || selectedSpeed, route_mode: $("route-mode").value }) }); if (r.ok) { loadProfiles(); toast('Profile "' + name + '" saved'); $("profile-form").classList.add("hidden"); } else { const d = await r.json(); toast(d.error || "Failed", "error"); } } catch (e) { toast("Error", "error"); } }
 
-// ── Schedules ───────────────────────────────────────────────
-async function loadSchedules() {
-    try { const r = await fetch("/api/schedules"); const schedules = await r.json(); const c = $("schedule-list"); c.textContent = "";
-    if (!schedules.length) { const e = document.createElement("div"); e.className = "empty-state"; e.textContent = "No schedules"; c.appendChild(e); return; }
-    schedules.forEach(s => { const item = document.createElement("div"); item.className = "saved-item"; const n = document.createElement("span"); n.className = "saved-name"; n.textContent = s.name + " @ " + s.time; const co = document.createElement("span"); co.className = "saved-coords"; co.textContent = s.lat.toFixed(2) + ", " + s.lon.toFixed(2); const del = document.createElement("button"); del.className = "saved-del"; del.title = "Delete"; del.textContent = "\u00D7"; del.addEventListener("click", async e => { e.stopPropagation(); await fetch("/api/schedules/" + encodeURIComponent(s.id), { method: "DELETE" }); loadSchedules(); toast("Schedule deleted"); }); item.appendChild(n); item.appendChild(co); item.appendChild(del); c.appendChild(item); });
-    } catch (e) {}
+function closeWhatIsOpen() {
+    if (!$("device-dropdown").classList.contains("hidden")) { closeDeviceMenu(); $("device-badge").focus(); }
+    else if ($("search-results").classList.contains("visible")) hideSearch();
+    else document.querySelectorAll(".inline-form:not(.hidden)").forEach(form => form.close());
 }
-function showScheduleForm() { const lat = parseFloat($("lat-input").value), lon = parseFloat($("lon-input").value); if (isNaN(lat) || isNaN(lon)) return toast("Set a location first", "error"); $("schedule-form").classList.remove("hidden"); $("schedule-name").value = ""; $("schedule-name").focus(); }
-async function confirmAddSchedule() { const name = $("schedule-name").value.trim(); if (!name) return toast("Enter a name", "error"); const time = $("schedule-time").value; if (!time) return toast("Set a time", "error"); const lat = parseFloat($("lat-input").value), lon = parseFloat($("lon-input").value); const days = Array.from(document.querySelectorAll(".day-pill.active")).map(p => p.dataset.day); try { const r = await fetch("/api/schedules", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, lat, lon, time, days }) }); if (r.ok) { loadSchedules(); toast("Schedule created"); $("schedule-form").classList.add("hidden"); } else { const d = await r.json(); toast(d.error || "Failed", "error"); } } catch (e) { toast("Error", "error"); } }
 
-// ── Route History ───────────────────────────────────────────
-async function loadRouteHistory() {
-    try { const r = await fetch("/api/routes"); const routes = await r.json(); const c = $("route-history-list"); c.textContent = "";
-    if (!routes.length) { const e = document.createElement("div"); e.className = "empty-state"; e.textContent = "No saved routes"; c.appendChild(e); return; }
-    routes.forEach(rt => { const item = document.createElement("div"); item.className = "saved-item"; const n = document.createElement("span"); n.className = "saved-name"; n.textContent = rt.name; const co = document.createElement("span"); co.className = "saved-coords"; co.textContent = (rt.distance_km != null ? rt.distance_km.toFixed(1) : "?") + " km"; const del = document.createElement("button"); del.className = "saved-del"; del.title = "Delete"; del.textContent = "\u00D7"; del.addEventListener("click", async e => { e.stopPropagation(); await fetch("/api/routes/" + encodeURIComponent(rt.id), { method: "DELETE" }); loadRouteHistory(); toast("Route deleted"); }); item.appendChild(n); item.appendChild(co); item.appendChild(del); item.addEventListener("click", e => { if (e.target.classList.contains("saved-del")) return; if (rt.waypoints) { clearRoutePoints(); rt.waypoints.forEach(wp => addRoutePoint(wp.lat, wp.lng)); if (rt.waypoints.length) map.flyTo([rt.waypoints[0].lat, rt.waypoints[0].lng], 14); toast('Loaded "' + rt.name + '"'); } }); c.appendChild(item); });
-    } catch (e) {}
+// ── Panels and dialogs ───────────────────────────────────────
+function setUpPanels() {
+    document.querySelectorAll(".hud-panel").forEach(panel => {
+        const button = panel.querySelector(".hud-panel-close");
+        const collapse = closed => {
+            panel.classList.toggle("collapsed", closed);
+            button.setAttribute("aria-expanded", !closed);
+        };
+        collapse(localStorage.getItem("panel_" + panel.id) === "collapsed");
+        panel.querySelector(".hud-panel-header").addEventListener("click", () => {
+            collapse(!panel.classList.contains("collapsed"));
+            localStorage.setItem("panel_" + panel.id, panel.classList.contains("collapsed") ? "collapsed" : "open");
+        });
+    });
 }
-async function saveCurrentRoute() { if (routePoints.length < 2) return toast("No route to save", "error"); const name = prompt("Route name:"); if (!name?.trim()) return; try { const r = await fetch("/api/routes", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: name.trim(), waypoints: routePoints, speed: selectedSpeed, mode: $("route-mode").value, distance_km: routeDistanceKm }) }); if (r.ok) { loadRouteHistory(); toast('Route "' + name.trim() + '" saved'); $("btn-route-save").style.display = "none"; } } catch (e) { toast("Error", "error"); } }
+
+function setUpDialogs() {
+    $("btn-shortcuts").addEventListener("click", () => openDialog("shortcuts"));
+    $("btn-notes").addEventListener("click", () => openDialog("notes"));
+    ["shortcuts", "notes"].forEach(id => {
+        const dialog = $(id);
+        dialog.querySelector(".dialog-close").addEventListener("click", () => dialog.close());
+        dialog.addEventListener("click", e => { if (e.target === dialog) dialog.close(); });
+    });
+    if (!localStorage.getItem("ob_done")) openDialog("onboarding");
+}
+
+function openDialog(id) {
+    letGo();
+    $(id).showModal();
+}
+
+// ── Welcome screens ──────────────────────────────────────────
+function obNext(page) {
+    document.querySelectorAll(".ob-page").forEach(p => p.classList.toggle("hidden", p.id !== "ob-page-" + page));
+    document.querySelectorAll(".ob-dot").forEach((d, i) => d.classList.toggle("active", i + 1 === page));
+}
+function obSkip() { localStorage.setItem("ob_done", "1"); $("onboarding").close(); }
+function obDone() { if ($("ob-dismiss").checked) localStorage.setItem("ob_done", "1"); $("onboarding").close(); }

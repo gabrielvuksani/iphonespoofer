@@ -11,21 +11,21 @@
 <body>
 
 <!-- ═══ Onboarding overlay ═══ -->
-<div id="onboarding">
+<dialog id="onboarding" class="overlay" aria-label="Welcome">
     <div class="ob-card">
         <div class="ob-page" id="ob-page-1">
             <div class="ob-icon">
                 <svg width="52" height="52" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="1.5"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0118 0z"/><circle cx="12" cy="10" r="3"/></svg>
             </div>
             <h1 class="ob-title">iPhone Location Spoofer</h1>
-            <p class="ob-sub">Change your iPhone's GPS location in one click.<br>Works with all apps — Find My, Life360, Pokemon Go, and more.</p>
+            <p class="ob-sub">Click a spot on the map and your iPhone's GPS moves there.</p>
             <button class="btn btn-blue ob-btn" onclick="obNext(2)">Set Up Your Device</button>
-            <button class="btn btn-ghost ob-btn-skip" onclick="obSkip()">Skip setup — I know what I'm doing</button>
+            <button class="btn btn-ghost ob-btn-skip" onclick="obSkip()">Skip, my iPhone is set up</button>
         </div>
         <div class="ob-page hidden" id="ob-page-2">
             <div class="ob-badge">Step 1 of 3</div>
             <h2 class="ob-title">Enable Developer Mode</h2>
-            <p class="ob-sub">This is required for your iPhone to accept simulated locations. It's a built-in Apple feature — safe to enable.</p>
+            <p class="ob-sub">This is required for your iPhone to accept simulated locations. It is a built-in Apple feature, and you can turn it off again.</p>
             <div class="ob-instructions">
                 <div class="ob-instr-step"><span class="ob-instr-num">1</span><span>Open <strong>Settings</strong> on your iPhone</span></div>
                 <div class="ob-instr-step"><span class="ob-instr-num">2</span><span>Go to <strong>Privacy & Security</strong></span></div>
@@ -34,7 +34,7 @@
             </div>
             <div class="ob-note">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
-                <span>Don't see Developer Mode? Make sure your iPhone is running iOS 16 or later.</span>
+                <span>You need iOS 17 or newer. If Developer Mode is missing, see "Set up the phone once" in the README.</span>
             </div>
             <div class="ob-nav">
                 <button class="btn btn-ghost" onclick="obNext(1)">Back</button>
@@ -82,13 +82,13 @@
                     <span><strong>Shift+click</strong> multiple points to simulate movement along a route</span>
                 </div>
                 <div class="ob-instr-step">
-                    <span class="ob-instr-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></span>
-                    <span>Press <strong>G</strong> to open the anti-detection guide &mdash; stealth tips and app risk levels</span>
+                    <span class="ob-instr-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg></span>
+                    <span>Press <strong>G</strong> for what is good to know, or <strong>?</strong> for all shortcuts</span>
                 </div>
             </div>
             <div class="ob-note" style="border-color: rgba(57,255,20,0.2); color: var(--green);">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 11.08V12a10 10 0 11-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
-                <span>iOS 18+: Keep your phone plugged in while spoofing. The location resets when unplugged.</span>
+                <span>iOS 18 and newer: the real location comes back when you unplug. iOS 17: press Reset before you unplug, or the place can stay until the phone restarts.</span>
             </div>
             <button class="btn btn-blue ob-btn" onclick="obDone()">Start Using the App</button>
             <label class="ob-check"><input type="checkbox" id="ob-dismiss" checked /> Don't show this again</label>
@@ -100,10 +100,10 @@
             <span class="ob-dot" data-page="4"></span>
         </div>
     </div>
-</div>
+</dialog>
 
 <!-- ═══ Toast container ═══ -->
-<div id="toasts"></div>
+<div id="toasts" role="status"></div>
 
 <!-- ═══ Top bar ═══ -->
 <div id="topbar">
@@ -115,52 +115,43 @@
         </div>
     </div>
     <div class="topbar-right">
-        <button id="btn-teleport" class="teleport-btn" title="Instant teleport: click map to set location immediately">
+        <button id="btn-teleport" class="teleport-btn" aria-pressed="false" title="Instant teleport: click map to set location immediately">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 2L11 13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
             <span>Teleport</span>
         </button>
-        <button id="btn-coord-fmt" class="teleport-btn" title="Toggle coordinate format">DD</button>
-        <button id="btn-theme" class="teleport-btn" title="Toggle theme">
+        <button id="btn-coord-fmt" class="teleport-btn" title="Change how coordinates are written">DD</button>
+        <button id="btn-theme" class="teleport-btn" aria-label="Light or dark" title="Light or dark">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
         </button>
-        <button id="btn-stealth" class="teleport-btn" title="Anti-detection guide">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+        <button id="btn-notes" class="teleport-btn" aria-label="Good to know" title="Good to know">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
         </button>
-        <button id="btn-shortcuts" class="teleport-btn" title="Keyboard shortcuts">?</button>
-        <button id="device-badge" type="button" title="Click for device options">
+        <button id="btn-shortcuts" class="teleport-btn" aria-label="Keyboard shortcuts" title="Keyboard shortcuts">?</button>
+        <button id="device-badge" type="button" aria-expanded="false" aria-controls="device-dropdown" title="Pick an iPhone">
             <span id="device-dot" class="dot"></span>
             <span id="device-label">Connecting...</span>
-            <span id="dev-conn" class="conn-badge" style="margin-left:2px">--</span>
+            <span id="dev-conn" class="conn-badge hidden"></span>
         </button>
     </div>
 </div>
 
-<!-- ═══ Stealth Warning Banner ═══ -->
-<div id="stealth-banner" class="hidden">
-    <div class="stealth-banner-content">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
-        <span id="stealth-banner-text">--</span>
-        <button id="stealth-banner-tip" class="stealth-link">How to fix</button>
-    </div>
-    <button id="stealth-banner-close" class="stealth-close">&times;</button>
-</div>
-
-<!-- ═══ HUD: Location Panel (left) ═══ -->
-<div id="panel-location" class="hud-panel hud-panel-left">
+<!-- ═══ HUD: the left column ═══ -->
+<div id="left-panels">
+<div id="panel-location" class="hud-panel">
     <div class="hud-panel-header" data-panel="panel-location">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0118 0z"/><circle cx="12" cy="10" r="3"/></svg>
         <span>LOCATION</span>
-        <button class="hud-panel-close" data-panel="panel-location">&times;</button>
+        <button class="hud-panel-close" data-panel="panel-location" aria-label="Open or close location" aria-expanded="true">&times;</button>
     </div>
     <div class="hud-panel-body">
         <!-- Device info compact -->
-        <div id="device-info-compact">
+        <div id="device-info-compact" class="hidden">
             <div class="meta-row"><span class="meta-label">iOS</span><span id="dev-ios">--</span></div>
             <div class="meta-row"><span class="meta-label">Model</span><span id="dev-model">--</span></div>
             <div class="meta-row"><span class="meta-label">UDID</span><span id="dev-udid" class="mono truncate">--</span></div>
         </div>
         <!-- Setup guide (shown when no device) -->
-        <div class="hidden" id="setup-guide">
+        <div id="setup-guide">
             <div class="setup-step"><span class="setup-dot"></span> Connect iPhone via USB or WiFi</div>
             <div class="setup-step"><span class="setup-dot"></span> Tap "Trust This Computer"</div>
             <div class="setup-step"><span class="setup-dot"></span> Enable Developer Mode</div>
@@ -168,7 +159,7 @@
                 <button id="btn-connect" class="btn btn-blue btn-xs">Connect USB</button>
                 <button id="btn-connect-wifi" class="btn btn-ghost btn-xs">Connect WiFi</button>
             </div>
-            <p class="hint" id="connect-status" style="margin-top:4px"></p>
+            <p class="hint" id="connect-status" role="status" style="margin-top:4px"></p>
         </div>
         <!-- Coordinate display -->
         <div class="coord-display" id="coord-display">
@@ -200,7 +191,7 @@
         <div id="save-form" class="inline-form hidden">
             <div class="section-divider"></div>
             <div class="inline-form-title">SAVE LOCATION</div>
-            <input type="text" id="save-name" class="form-input" placeholder="Location name..." />
+            <input type="text" id="save-name" class="form-input" aria-label="Name of the place" placeholder="Location name..." />
             <div class="category-pills">
                 <button class="cat-pill active" data-cat="default">Favorite</button>
                 <button class="cat-pill" data-cat="work">Work</button>
@@ -215,16 +206,16 @@
         <div id="schedule-form" class="inline-form hidden">
             <div class="section-divider"></div>
             <div class="inline-form-title">ADD SCHEDULE</div>
-            <input type="text" id="schedule-name" class="form-input" placeholder="Schedule name..." />
-            <input type="time" id="schedule-time" class="form-input" value="08:00" />
+            <input type="text" id="schedule-name" class="form-input" aria-label="Name of the schedule" placeholder="Schedule name..." />
+            <input type="time" id="schedule-time" class="form-input" aria-label="Time" value="08:00" />
             <div class="day-pills">
-                <button class="day-pill active" data-day="mon">M</button>
-                <button class="day-pill active" data-day="tue">T</button>
-                <button class="day-pill active" data-day="wed">W</button>
-                <button class="day-pill active" data-day="thu">T</button>
-                <button class="day-pill active" data-day="fri">F</button>
-                <button class="day-pill" data-day="sat">S</button>
-                <button class="day-pill" data-day="sun">S</button>
+                <button class="day-pill active" data-day="mon" aria-label="Monday">M</button>
+                <button class="day-pill active" data-day="tue" aria-label="Tuesday">T</button>
+                <button class="day-pill active" data-day="wed" aria-label="Wednesday">W</button>
+                <button class="day-pill active" data-day="thu" aria-label="Thursday">T</button>
+                <button class="day-pill active" data-day="fri" aria-label="Friday">F</button>
+                <button class="day-pill" data-day="sat" aria-label="Saturday">S</button>
+                <button class="day-pill" data-day="sun" aria-label="Sunday">S</button>
             </div>
             <div class="btn-group">
                 <button id="btn-schedule-cancel" class="btn btn-ghost">Cancel</button>
@@ -233,10 +224,10 @@
         </div>
         <!-- Cooldown -->
         <div class="section-divider"></div>
-        <div class="cooldown-display">
+        <div class="cooldown-display" title="A typical wait after a jump this far. It does not stop you.">
             <span id="cooldown-time" class="cooldown-time">00:00</span>
             <div class="progress-track" style="flex:1"><div id="cooldown-bar" class="progress-bar cooldown-bar-fill"></div></div>
-            <span id="cooldown-badge" class="cooldown-badge hidden">SAFE</span>
+            <span id="cooldown-badge" class="cooldown-badge">READY</span>
         </div>
         <!-- Schedules in location panel -->
         <div class="section-divider"></div>
@@ -248,12 +239,11 @@
     </div>
 </div>
 
-<!-- ═══ HUD: Places Panel (left, below location) ═══ -->
-<div id="panel-places" class="hud-panel hud-panel-left hud-panel-below">
+<div id="panel-places" class="hud-panel">
     <div class="hud-panel-header" data-panel="panel-places">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
         <span>PLACES</span>
-        <button class="hud-panel-close" data-panel="panel-places">&times;</button>
+        <button class="hud-panel-close" data-panel="panel-places" aria-label="Open or close places" aria-expanded="true">&times;</button>
     </div>
     <div class="hud-panel-body">
         <div class="tab-bar">
@@ -274,12 +264,14 @@
     </div>
 </div>
 
+</div>
+
 <!-- ═══ HUD: Movement Panel (right) ═══ -->
 <div id="panel-movement" class="hud-panel hud-panel-right">
     <div class="hud-panel-header" data-panel="panel-movement">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
         <span>MOVEMENT</span>
-        <button class="hud-panel-close" data-panel="panel-movement">&times;</button>
+        <button class="hud-panel-close" data-panel="panel-movement" aria-label="Open or close movement" aria-expanded="true">&times;</button>
     </div>
     <div class="hud-panel-body">
         <div class="speed-segment">
@@ -314,7 +306,7 @@
         </div>
         <div class="btn-group" style="margin-top:3px">
             <button id="btn-gpx-import" class="btn btn-ghost btn-xs">Import GPX</button>
-            <button id="btn-gpx-export" class="btn btn-ghost btn-xs">Export GPX</button>
+            <button id="btn-gpx-export" class="btn btn-ghost btn-xs" disabled>Export GPX</button>
             <input type="file" id="gpx-file" accept=".gpx" class="hidden" />
         </div>
         <div class="section-divider"></div>
@@ -325,13 +317,13 @@
         </div>
         <div class="joystick-grid">
             <div></div>
-            <button class="joy-btn" data-dir="n" title="North">&#9650;</button>
+            <button class="joy-btn" data-dir="n" title="North" aria-label="Move north">&#9650;</button>
             <div></div>
-            <button class="joy-btn" data-dir="w" title="West">&#9664;</button>
-            <button class="joy-btn joy-stop" id="btn-joy-stop" title="Stop">&#9632;</button>
-            <button class="joy-btn" data-dir="e" title="East">&#9654;</button>
+            <button class="joy-btn" data-dir="w" title="West" aria-label="Move west">&#9664;</button>
+            <button class="joy-btn joy-stop" id="btn-joy-stop" title="Stop" aria-label="Stop moving">&#9632;</button>
+            <button class="joy-btn" data-dir="e" title="East" aria-label="Move east">&#9654;</button>
             <div></div>
-            <button class="joy-btn" data-dir="s" title="South">&#9660;</button>
+            <button class="joy-btn" data-dir="s" title="South" aria-label="Move south">&#9660;</button>
             <div></div>
         </div>
         <div class="section-divider"></div>
@@ -351,14 +343,14 @@
         <!-- Route History -->
         <div style="display:flex;align-items:center;margin-bottom:4px">
             <span class="hint" style="margin:0;font-weight:600;color:var(--text-secondary)">Route History</span>
-            <button id="btn-route-save" class="btn-inline" style="display:none">+ Save</button>
+            <button id="btn-route-save" class="btn-inline hidden">+ Save</button>
         </div>
         <div id="route-history-list" class="saved-list"><div class="empty-state">No saved routes</div></div>
         <!-- Inline profile save form -->
         <div id="profile-form" class="inline-form hidden">
             <div class="section-divider"></div>
             <div class="inline-form-title">SAVE PROFILE</div>
-            <input type="text" id="profile-name" class="form-input" placeholder="Profile name..." />
+            <input type="text" id="profile-name" class="form-input" aria-label="Name of the profile" placeholder="Profile name..." />
             <div class="btn-group">
                 <button id="btn-profile-cancel" class="btn btn-ghost">Cancel</button>
                 <button id="btn-profile-confirm" class="btn btn-blue">Save</button>
@@ -378,7 +370,7 @@
 <div id="status-bar">
     <div class="status-pill" id="status-cooldown">
         <span class="status-dot connected" id="status-dot"></span>
-        <span id="status-cooldown-text">SAFE</span>
+        <span id="status-cooldown-text">READY</span>
     </div>
     <div class="status-pill" id="status-speed">
         <span id="status-speed-text">15 km/h</span>
@@ -386,12 +378,8 @@
     <div class="status-pill hidden" id="status-route">
         <span id="status-route-text">--</span>
     </div>
-    <div class="status-pill" id="status-stealth">
-        <span class="status-dot connected" id="status-stealth-dot"></span>
-        <span id="status-stealth-text">STEALTH</span>
-    </div>
-    <div class="status-pill" id="status-connection">
-        <span id="status-conn-text">--</span>
+    <div class="status-pill hidden" id="status-connection">
+        <span id="status-conn-text"></span>
     </div>
 </div>
 
@@ -401,67 +389,45 @@
 </div>
 
 <!-- ═══ Keyboard Shortcuts Overlay ═══ -->
-<div id="shortcuts-overlay" class="hidden">
+<dialog id="shortcuts" class="overlay" aria-labelledby="shortcuts-title">
     <div class="shortcuts-card">
         <div class="shortcuts-header">
-            <span>KEYBOARD SHORTCUTS</span>
-            <button id="btn-shortcuts-close" class="hud-panel-close">&times;</button>
+            <span id="shortcuts-title">KEYBOARD SHORTCUTS</span>
+            <button class="hud-panel-close dialog-close" aria-label="Close">&times;</button>
         </div>
         <div class="shortcuts-body">
             <div class="shortcut-row"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> or Arrows<span>Joystick movement</span></div>
             <div class="shortcut-row"><kbd>Shift</kbd> + Click<span>Add route waypoint</span></div>
             <div class="shortcut-row"><kbd>T</kbd><span>Toggle teleport mode</span></div>
-            <div class="shortcut-row"><kbd>G</kbd><span>Anti-detection guide</span></div>
-            <div class="shortcut-row"><kbd>Esc</kbd><span>Close panel / form</span></div>
+            <div class="shortcut-row"><kbd>G</kbd><span>Good to know</span></div>
+            <div class="shortcut-row"><kbd>Esc</kbd><span>Close what is open</span></div>
             <div class="shortcut-row"><kbd>?</kbd><span>Show / hide shortcuts</span></div>
             <div class="shortcut-row"><kbd>+</kbd> / <kbd>-</kbd><span>Zoom in / out</span></div>
         </div>
     </div>
-</div>
+</dialog>
 
-<!-- ═══ Anti-Detection Tips Overlay ═══ -->
-<div id="tips-overlay" class="hidden">
-    <div class="tips-card">
-        <div class="tips-header">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-            <span>ANTI-DETECTION GUIDE</span>
-            <button id="btn-tips-close" class="hud-panel-close">&times;</button>
+<!-- ═══ Good to know ═══ -->
+<dialog id="notes" class="overlay" aria-labelledby="notes-title">
+    <div class="notes-card">
+        <div class="notes-header">
+            <span id="notes-title">GOOD TO KNOW</span>
+            <button class="hud-panel-close dialog-close" aria-label="Close">&times;</button>
         </div>
-        <div class="tips-body">
-            <div class="tips-section">
-                <div class="tips-section-title tips-green">YOUR STEALTH FEATURES (active)</div>
-                <div class="tips-item"><span class="tips-check">&#10003;</span> GPS Jitter &mdash; Natural 1-5m drift while stationary</div>
-                <div class="tips-item"><span class="tips-check">&#10003;</span> Cooldown Timer &mdash; Prevents impossible-travel detection</div>
-                <div class="tips-item"><span class="tips-check">&#10003;</span> Speed Randomization &mdash; Natural speed variation on routes</div>
-                <div class="tips-item"><span class="tips-check">&#10003;</span> Real Road Routes &mdash; OSRM routing follows actual streets</div>
-                <div class="tips-item"><span class="tips-check">&#10003;</span> IP Mismatch Alert &mdash; Warns when a VPN is needed</div>
-                <div class="tips-item"><span class="tips-check">&#10003;</span> Timezone Alert &mdash; Warns when device clock doesn't match</div>
-            </div>
-            <div class="tips-section">
-                <div class="tips-section-title tips-amber">WHAT YOU SHOULD DO</div>
-                <div class="tips-item"><span class="tips-num">1</span> Use a <strong>VPN</strong> matching your spoofed region for streaming &amp; banking</div>
-                <div class="tips-item"><span class="tips-num">2</span> Change <strong>timezone</strong>: Settings &rarr; General &rarr; Date &amp; Time &rarr; disable Auto</div>
-                <div class="tips-item"><span class="tips-num">3</span> Move naturally &mdash; use <strong>routes and wander</strong> instead of teleporting</div>
-                <div class="tips-item"><span class="tips-num">4</span> Respect <strong>cooldowns</strong> &mdash; wait for the timer to turn green</div>
-                <div class="tips-item"><span class="tips-num">5</span> Avoid rapid teleporting &mdash; apps flag <strong>impossible travel</strong></div>
-            </div>
-            <div class="tips-section">
-                <div class="tips-section-title">APP RISK LEVELS</div>
-                <div class="tips-item"><span class="tips-dot tips-dot-green"></span> <strong>Safe:</strong> Maps, Weather, Social media, Dating, Delivery</div>
-                <div class="tips-item"><span class="tips-dot tips-dot-amber"></span> <strong>Moderate:</strong> Uber/Lyft, Snapchat, Life360 (use routes)</div>
-                <div class="tips-item"><span class="tips-dot tips-dot-red"></span> <strong>Advanced:</strong> Pokemon Go, Banking apps (use VPN + cooldown)</div>
-            </div>
-            <div class="tips-section">
-                <div class="tips-section-title tips-red">HONEST LIMITATIONS</div>
-                <div class="tips-item"><span class="tips-x">&times;</span> CLLocation metadata (speed/altitude) &mdash; Apple API limitation</div>
-                <div class="tips-item"><span class="tips-x">&times;</span> Motion sensors &mdash; accelerometer shows phone is stationary</div>
-                <div class="tips-item"><span class="tips-x">&times;</span> WiFi/Bluetooth fingerprinting &mdash; used by banking fraud SDKs</div>
-                <div class="tips-item"><span class="tips-x">&times;</span> Cell tower triangulation &mdash; carrier infrastructure</div>
-                <div class="tips-hint">Most consumer apps don't check these. Banking &amp; gaming apps may.</div>
-            </div>
-        </div>
+        <ul>
+            <li>Games and other services may ban accounts that change their location.</li>
+            <li>Motion sensors still show that the phone is not moving.</li>
+            <li>The phone network and Wi-Fi can still give your real area away.</li>
+            <li>Do not use this to mislead people who rely on knowing where you are.</li>
+        </ul>
+        <div class="notes-title">HOW IT MOVES</div>
+        <ul>
+            <li>A place you set drifts by 1 to 5 metres, as real GPS does.</li>
+            <li>Randomize makes a route up to 20% slower or faster as it goes.</li>
+            <li>After a jump, the timer counts down a typical wait for that distance. It does not stop you.</li>
+        </ul>
     </div>
-</div>
+</dialog>
 
 <!-- ═══ Multi-device dropdown ═══ -->
 <div id="device-dropdown" class="hidden">
@@ -470,6 +436,10 @@
 
 <!-- ═══ Map ═══ -->
 <div id="map"></div>
+<div id="map-message" class="hidden" role="alert">
+    <p id="map-message-text"></p>
+    <button id="btn-map-retry" class="btn btn-ghost">Try again</button>
+</div>
 
 <!-- ═══ Map controls ═══ -->
 <div id="map-controls">

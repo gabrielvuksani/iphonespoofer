@@ -1,20 +1,40 @@
+import json
 import re
+import threading
+import time
+from datetime import datetime
 from pathlib import Path
 
 import pytest
 
+import app
+import geo
+import gpx
+import location_service
+import main_app
+import storage
+
 ROOT = Path(__file__).resolve().parent.parent
+OWN = {"Host": "127.0.0.1:8080"}
 
 
 @pytest.fixture
 def client():
-    import app
-
     return app.app.test_client()
 
 
-OWN = {"Host": "127.0.0.1:8080"}
+@pytest.fixture
+def connected(client, phone, bridge, monkeypatch):
+    """The app with a stand-in phone attached."""
+    location = location_service.LocationService()
+    monkeypatch.setattr(app.connection, "location", location)
+    monkeypatch.setattr(location_service, "find_roads", lambda points: points)
+    location.attach(phone, bridge, "mine")
+    yield client
+    location.detach()
 
+
+# ── Only this app ──────────────────────────────────────────────
 
 def test_the_app_can_use_its_own_server(client):
     assert client.get("/", headers=OWN).status_code == 200
@@ -34,16 +54,361 @@ def test_other_websites_are_refused(client, headers):
     assert client.post("/api/location/clear", headers=headers).status_code == 403
 
 
-def test_every_address_the_page_calls_exists(client):
-    import app
-
-    script = (ROOT / "static/js/app.js").read_text()
-    called = {re.split(r"[?\"]", path)[0].rstrip("/") for path in re.findall(r'fetch\("(/api/[^"]*"?)', script)}
+def test_every_address_the_page_calls_exists():
+    script = (ROOT / "static/js/app.js").read_text(encoding="utf-8")
+    called = {path.rstrip("/") for path in re.findall(r'["`](/api/[^"`?$]*)', script)}
     rules = [re.sub(r"/<[^>]+>.*$", "", rule.rule) for rule in app.app.url_map.iter_rules()]
-    assert called, "no calls found, so this test is checking nothing"
+    assert len(called) > 15, "too few calls found, so this test is checking nothing"
     assert sorted(called - set(rules)) == []
 
 
 def test_nothing_is_loaded_from_another_site():
-    page = (ROOT / "templates/index.html").read_text() + (ROOT / "static/css/style.css").read_text()
+    page = (ROOT / "templates/index.html").read_text(encoding="utf-8") + (ROOT / "static/css/style.css").read_text(encoding="utf-8")
     assert re.findall(r'(?:src|href)="https?://[^"]+"|@import[^;]+', page) == []
+
+
+# ── Without a phone ────────────────────────────────────────────
+
+def test_saved_things_do_not_need_a_phone(client):
+    saved = {
+        "/api/saved": {"name": "Home", "lat": 1, "lon": 2, "category": "work"},
+        "/api/profiles": {"name": "Bike", "lat": 1, "lon": 2, "speed": 22, "route_mode": "loop"},
+        "/api/schedules": {"name": "Work", "lat": 1, "lon": 2, "time": "08:00", "days": ["mon"]},
+        "/api/routes": {"name": "Park", "waypoints": [{"lat": 1, "lng": 2}, {"lat": 3, "lng": 4}], "speed": 9, "mode": "loop",
+                        "distance_km": 1.5, "track": True},
+    }
+    for address, item in saved.items():
+        assert client.post(address, json=item).status_code == 200, address
+        listed = client.get(address).json
+        assert [{k: i[k] for k in item} for i in listed] == [item], address
+        key = listed[0].get("id") or listed[0]["name"]
+        assert client.delete(f"{address}/{key}").status_code == 200
+        assert client.get(address).json == []
+
+
+@pytest.mark.parametrize("address, body", [
+    ("/api/location/set", {"lat": 1, "lon": 2}), ("/api/location/clear", None), ("/api/joystick/move", {"direction": "n", "speed": 5}),
+    ("/api/route/start", {"waypoints": [{"lat": 1, "lng": 2}, {"lat": 3, "lng": 4}], "speed": 5}),
+    ("/api/wander/start", {"lat": 1, "lon": 2, "radius": 100, "speed": 5}),
+])
+def test_moving_the_phone_needs_one(client, address, body):
+    answer = client.post(address, json=body)
+    assert answer.status_code == 503 and "No iPhone" in answer.json["error"]
+
+
+def test_a_damaged_file_is_reported_and_kept(client):
+    Path(storage.places.path).write_text("[{", encoding="utf-8")
+    assert client.get("/api/saved").status_code == 500
+    answer = client.post("/api/saved", json={"name": "Home", "lat": 1, "lon": 2})
+    assert answer.status_code == 500 and "Nothing was changed" in answer.json["error"]
+    assert Path(storage.places.path).read_text(encoding="utf-8") == "[{"
+
+
+# ── What comes in is checked ───────────────────────────────────
+
+BAD = [(91, 0), (0, 181), ("nan", 0), (0, "inf"), (None, 0), ("x", 0)]
+
+
+@pytest.mark.parametrize("lat, lon", BAD)
+def test_every_way_in_refuses_a_wrong_place(connected, phone, lat, lon):
+    point = {"lat": lat, "lng": lon}
+    for address, body in {
+        "/api/location/set": {"lat": lat, "lon": lon},
+        "/api/wander/start": {"lat": lat, "lon": lon, "radius": 100, "speed": 5},
+        "/api/route/circular": {"lat": lat, "lon": lon, "radius": 100},
+        "/api/route/start": {"waypoints": [{"lat": 0, "lng": 0}, point], "speed": 5},
+        "/api/saved": {"name": "x", "lat": lat, "lon": lon},
+        "/api/profiles": {"name": "x", "lat": lat, "lon": lon, "speed": 5, "route_mode": "once"},
+        "/api/schedules": {"name": "x", "lat": lat, "lon": lon, "time": "08:00", "days": ["mon"]},
+        "/api/routes": {"name": "x", "waypoints": [{"lat": 0, "lng": 0}, point], "speed": 5, "mode": "once"},
+        "/api/gpx/export": {"waypoints": [point]},
+    }.items():
+        assert connected.post(address, json=body).status_code == 400, address
+    assert phone.sent == []
+    assert not any(Path(storage.DATA_DIR).iterdir())
+
+
+def test_a_wrong_place_saved_earlier_never_reaches_the_phone(connected, phone):
+    storage.profiles.save({"name": "Old", "lat": 91, "lon": -45})
+    assert connected.post("/api/profiles/Old/load").status_code == 400
+    storage.schedules.save({"id": "1", "name": "Old", "lat": 91, "lon": 0, "time": "08:00", "days": ["mon"]})
+    app.run_schedules(datetime(2026, 12, 28, 8, 0))
+    assert phone.sent == []
+    assert "Old" in connected.get("/api/status").json["problem"]["text"]
+
+
+@pytest.mark.parametrize("body", [[1], "text", None, {"name": 5}, {"waypoints": 7}])
+def test_nonsense_gets_an_answer_and_not_a_crash(connected, body):
+    for address in ("/api/location/set", "/api/saved", "/api/routes", "/api/route/start", "/api/profiles", "/api/schedules"):
+        assert connected.post(address, json=body).status_code == 400
+
+
+# ── Setting a place and its history ────────────────────────────
+
+def test_setting_a_place_is_remembered_and_can_be_cleared(connected):
+    for lat in (1, 2, 3):
+        assert connected.post("/api/location/set", json={"lat": lat, "lon": 0}).status_code == 200
+    assert [h["lat"] for h in connected.get("/api/history").json] == [3, 2, 1]
+    assert connected.delete("/api/history").status_code == 200
+    assert connected.get("/api/history").json == []
+    assert not Path(storage.history.path).exists()
+
+
+def test_a_full_disk_does_not_make_a_good_warp_look_failed(connected, phone, monkeypatch):
+    def full(*args):
+        raise OSError("no space left")
+
+    monkeypatch.setattr(storage, "_write_json", full)
+    answer = connected.post("/api/location/set", json={"lat": 1, "lon": 2})
+    assert answer.status_code == 200 and "Recent" in answer.json["warning"]
+    assert phone.sent[0] == (1, 2)
+
+
+def test_a_reset_the_phone_refused_is_an_error(connected, phone):
+    connected.post("/api/location/set", json={"lat": 1, "lon": 2})
+    phone.broken = True
+    answer = connected.post("/api/location/clear")
+    assert answer.status_code == 502 and "did not answer" in answer.json["error"]
+    assert connected.get("/api/status").json["location"] == {"lat": 1, "lon": 2}
+
+
+def test_undo(connected):
+    connected.post("/api/location/set", json={"lat": 1, "lon": 2})
+    connected.post("/api/location/set", json={"lat": 3, "lon": 4})
+    assert connected.post("/api/location/undo").status_code == 200
+    state = connected.get("/api/status").json
+    assert state["location"] == {"lat": 1, "lon": 2} and state["undo"] is None
+    assert connected.post("/api/location/undo").status_code == 400
+
+
+# ── Profiles, schedules and routes ─────────────────────────────
+
+def test_loading_a_profile_moves_the_phone_and_returns_its_settings(connected, phone):
+    connected.post("/api/profiles", json={"name": "Bike/fast", "lat": 5, "lon": 6, "speed": 40, "route_mode": "pingpong"})
+    connected.post("/api/route/start", json={"waypoints": [{"lat": 1, "lng": 1}, {"lat": 2, "lng": 1}], "speed": 5})
+    loaded = connected.post("/api/profiles/Bike%2Ffast/load").json
+    assert (loaded["speed"], loaded["route_mode"]) == (40, "pingpong")
+    state = connected.get("/api/status").json
+    assert state["location"] == {"lat": 5, "lon": 6} and state["moving"] is None
+
+
+def test_a_profile_can_hold_only_settings(client):
+    assert client.post("/api/profiles", json={"name": "Fast", "lat": None, "lon": None, "speed": 40, "route_mode": "once"}).status_code == 200
+    assert client.post("/api/profiles/Fast/load").json["speed"] == 40
+
+
+@pytest.mark.parametrize("days", [[], None, "mon", ["someday"]])
+def test_a_schedule_needs_a_day(client, days):
+    answer = client.post("/api/schedules", json={"name": "x", "lat": 1, "lon": 2, "time": "08:00", "days": days})
+    assert answer.status_code == 400 and answer.json["error"] == "Pick a day."
+
+
+@pytest.mark.parametrize("time_text", ["", None, "25:00", "8"])
+def test_a_schedule_needs_a_time(client, time_text):
+    assert client.post("/api/schedules", json={"name": "x", "lat": 1, "lon": 2, "time": time_text, "days": ["mon"]}).status_code == 400
+
+
+def test_a_schedule_runs_only_on_its_day_and_ends_a_route(connected, phone):
+    connected.post("/api/schedules", json={"name": "Work", "lat": 10, "lon": 20, "time": "08:00", "days": ["mon"]})
+    connected.post("/api/route/start", json={"waypoints": [{"lat": 1, "lng": 1}, {"lat": 2, "lng": 1}], "speed": 5})
+    monday, tuesday = datetime(2026, 12, 28, 8, 0), datetime(2026, 12, 29, 8, 0)
+    app.run_schedules(tuesday)
+    app.run_schedules(monday.replace(hour=9))
+    assert connected.get("/api/status").json["moving"] == "route"
+    app.run_schedules(monday)
+    state = connected.get("/api/status").json
+    assert state["moving"] is None and state["location"] == {"lat": 10, "lon": 20}
+
+
+def test_a_schedule_switched_off_earlier_stays_off(connected, phone):
+    storage.schedules.save({"id": "1", "name": "Off", "lat": 1, "lon": 2, "time": "08:00", "days": ["mon"], "enabled": False})
+    app.run_schedules(datetime(2026, 12, 28, 8, 0))
+    assert phone.sent == []
+
+
+def test_a_circle_needs_no_phone_and_a_real_radius(client):
+    points = client.post("/api/route/circular", json={"lat": 40, "lon": -74, "radius": 200}).json["waypoints"]
+    assert points[0] == points[-1]
+    assert all(195 < geo.distance((40, -74), (p["lat"], p["lng"])) < 205 for p in points)
+    assert client.post("/api/route/circular", json={"lat": 40, "lon": -74, "radius": 0}).status_code == 400
+
+
+# ── GPX ────────────────────────────────────────────────────────
+
+POINTS = [{"lat": 1, "lng": 2}, {"lat": 3, "lng": 4}]
+
+
+def test_export_in_a_browser_sends_the_file(client):
+    answer = client.post("/api/gpx/export", json={"waypoints": POINTS, "track": True})
+    assert answer.mimetype == "application/gpx+xml"
+    assert gpx.read(answer.data)["waypoints"] == POINTS
+    assert client.post("/api/gpx/import", data=answer.data).json["track"]
+    assert client.post("/api/gpx/export", json={"waypoints": []}).status_code == 400
+
+
+class Hooks(list):
+    def __iadd__(self, hook):
+        self.append(hook)
+        return self
+
+
+class Window:
+    def __init__(self, chosen):
+        self.chosen = chosen
+
+    def create_file_dialog(self, kind, save_filename):
+        return self.chosen
+
+
+@pytest.mark.parametrize("wrap", [str, lambda path: (str(path),)], ids=["mac", "windows"])
+def test_export_in_the_window_really_saves(client, tmp_path, monkeypatch, wrap):
+    target = tmp_path / "my route.gpx"
+    monkeypatch.setattr(app, "save_file", lambda name, content: main_app.save_file(Window(wrap(target)), name, content))
+    assert client.post("/api/gpx/export", json={"waypoints": POINTS}).json == {"saved": True}
+    assert gpx.read(target.read_bytes())["waypoints"] == POINTS
+
+
+def test_a_cancelled_or_failed_export_is_not_called_saved(client, tmp_path, monkeypatch):
+    monkeypatch.setattr(app, "save_file", lambda name, content: main_app.save_file(Window(None), name, content))
+    assert client.post("/api/gpx/export", json={"waypoints": POINTS}).json == {"saved": False}
+    missing = str(tmp_path / "gone" / "route.gpx")
+    monkeypatch.setattr(app, "save_file", lambda name, content: main_app.save_file(Window(missing), name, content))
+    assert client.post("/api/gpx/export", json={"waypoints": POINTS}).status_code == 500
+
+
+# ── Search ─────────────────────────────────────────────────────
+
+def test_only_enter_asks_nominatim(client, monkeypatch):
+    asked = []
+
+    class Answer:
+        def __init__(self, url):
+            self.url = url
+
+        def json(self):
+            if "photon" in self.url:
+                return {"features": [{"properties": {"name": "Paris"}, "geometry": {"coordinates": [2.35, 48.85]}}]}
+            return [{"display_name": "Paris, Texas", "lat": "33.66", "lon": "-95.55"}]
+
+    def get(url, **kwargs):
+        asked.append(url.split("/")[2])
+        return Answer(url)
+
+    monkeypatch.setattr(app.http_requests, "get", get)
+    assert [r["display_name"] for r in client.get("/api/search?q=paris").json] == ["Paris"]
+    assert asked == ["photon.komoot.io"]
+    assert len(client.get("/api/search?q=paris&enter=1").json) == 2
+    assert asked[1:] == ["photon.komoot.io", "nominatim.openstreetmap.org"]
+
+
+@pytest.mark.parametrize("answers, expected", [
+    ([{"loc": "10.5,20.5"}], (10.5, 20.5)),
+    ([{"loc": None}, {"latitude": 1, "longitude": 2}], (1, 2)),
+    ([[], {"success": False}], (40.7128, -74.006)),
+])
+def test_the_map_opens_somewhere_real(client, monkeypatch, answers, expected):
+    import types
+
+    left = iter(answers)
+    monkeypatch.setattr(app.http_requests, "get", lambda url, **kw: types.SimpleNamespace(json=lambda: next(left)))
+    place = client.get("/api/default-location").json
+    assert (place["lat"], place["lon"]) == expected
+
+
+def test_a_search_that_got_no_answer_says_so(client, monkeypatch):
+    def offline(url, **kwargs):
+        raise app.http_requests.ConnectionError()
+
+    monkeypatch.setattr(app.http_requests, "get", offline)
+    assert client.get("/api/search?q=paris&enter=1").status_code == 502
+
+
+# ── Starting and quitting ──────────────────────────────────────
+
+@pytest.fixture
+def free_port(monkeypatch):
+    import socket
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    monkeypatch.setattr(app, "PORT", port)
+    return port
+
+
+def test_a_busy_port_is_noticed(free_port):
+    server = app.open_server()
+    assert server is not None
+    assert app.open_server() is None
+    server.server_close()
+
+
+@pytest.fixture
+def window(monkeypatch):
+    """Records what the window would show, and closes it when told."""
+    import types
+
+    import webview
+
+    seen = types.SimpleNamespace(opened=[], started=[], closed=0, during=lambda: None)
+
+    def start(**kwargs):
+        seen.started.append(kwargs)
+        seen.during()
+
+    monkeypatch.setattr(webview, "start", start)
+    monkeypatch.setattr(webview, "create_window", lambda title, url=None, **kw: seen.opened.append((url, kw)) or
+                        types.SimpleNamespace(events=types.SimpleNamespace(closing=Hooks())))
+    monkeypatch.setattr(app, "start_background", lambda: None)
+    monkeypatch.setattr(app.connection, "close", lambda: setattr(seen, "closed", seen.closed + 1))
+    return seen
+
+
+def test_the_window_opens_at_once_and_remembers_its_settings(free_port, window):
+    import requests
+
+    def look():
+        assert requests.get(f"http://127.0.0.1:{free_port}/api/status", timeout=5).status_code == 200
+
+    window.during = look
+    began = time.monotonic()
+    main_app.main()
+    assert time.monotonic() - began < 5
+    assert window.opened[0][0] == f"http://127.0.0.1:{free_port}"
+    assert window.started == [{"private_mode": False, "storage_path": storage.DATA_DIR}]
+    assert window.closed >= 1
+
+
+def test_a_busy_port_shows_a_message_and_starts_nothing(free_port, window, monkeypatch):
+    monkeypatch.setattr(app, "start_background", lambda: pytest.fail("started anyway"))
+    busy = app.open_server()
+    main_app.main()
+    busy.server_close()
+    url, shown = window.opened[0]
+    assert url is None and f"Port {free_port} is already in use" in shown["html"]
+    assert window.started[0]["private_mode"] is False, "private mode would wipe the open copy's settings"
+
+
+def test_it_cleans_up_when_the_window_fails(free_port, window, monkeypatch):
+    def crash():
+        raise SystemExit
+
+    window.during = crash
+    with pytest.raises(SystemExit):
+        main_app.main()
+    assert window.closed >= 1
+
+
+def test_the_page_answers_while_the_phone_is_slow(connected):
+    location = app.connection.location
+    with location._lock:
+        answer = []
+        asking = threading.Thread(target=lambda: answer.append(connected.get("/api/status").status_code))
+        asking.start()
+        asking.join(2)
+    assert answer == [200]
+
+
+def test_saved_json_is_plain(client):
+    client.post("/api/saved", json={"name": "Caf\u00e9", "lat": 1, "lon": 2})
+    assert json.loads(Path(storage.places.path).read_text(encoding="utf-8"))[0]["name"] == "Caf\u00e9"

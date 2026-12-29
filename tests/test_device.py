@@ -1,43 +1,217 @@
+"""Which phone is in use, and whether its connection still works."""
+
+import threading
+
 import pytest
+import requests
 
-from device_manager import DeviceManager
+import tunnel_service
+from conftest import Phone
+from connection import Connection
+from errors import NoPhone, Problem, TunnelError
 
-USB = {"interface": "USB", "tunnel-address": "fd00::1", "tunnel-port": 1}
-WIFI = {"interface": "en0", "tunnel-address": "fd00::2", "tunnel-port": 2}
+USB = {"type": "USB", "address": "fd00::1", "port": 1}
+WIFI = {"type": "WiFi", "address": "fd00::2", "port": 2}
+YOURS = {"type": "WiFi", "address": "fd00::3", "port": 3}
 
 
 @pytest.fixture
-def manager(monkeypatch):
-    m = DeviceManager()
-    m.seen = {"mine": [USB, WIFI], "yours": [WIFI]}
-    entries = lambda: [
-        {"udid": u, "type": "USB" if e is USB else "WiFi", "address": e["tunnel-address"], "port": e["tunnel-port"]}
-        for u, es in m.seen.items() for e in es
-    ]
-    monkeypatch.setattr(m, "_list_tunnels", lambda timeout=3: entries())
+def link(monkeypatch):
+    """A real connection, with stand-ins for the tunnel's list and the phones behind it."""
+    monkeypatch.setattr(tunnel_service, "ensure_tunnel", lambda: None)
+    c = Connection()
+    c.seen = {"mine": [USB, WIFI], "yours": [YOURS]}
+    c.phones = {}       # address -> what that connection was sent
+    c.refuse = set()    # addresses that will not connect
+    c.tries = 0
+
+    def listing(timeout=3):
+        if c.seen is None:
+            raise requests.ConnectTimeout("slow")
+        return [{"udid": udid, **tunnel} for udid, tunnels in c.seen.items() for tunnel in tunnels]
 
     async def connect(address, port):
-        m.connected_to = address
+        c.tries += 1
+        if address in c.refuse:
+            raise OSError("no developer mode")
+        c.devices.simulator = c.phones[address] = Phone()
 
-    monkeypatch.setattr(m, "_init_connection", connect)
-    return m
-
-
-def test_connects_to_the_phone_you_picked(manager):
-    assert manager.connect(udid="yours")["udid"] == "yours"
-    assert manager.connect(udid="mine")["connection_type"] == "USB"
-    assert manager.connect(udid="mine", prefer_wifi=True)["connection_type"] == "WiFi"
-
-
-def test_says_so_when_the_phone_is_not_there(manager):
-    with pytest.raises(ConnectionError, match="No iPhone found"):
-        manager.connect(udid="someone-else", retries=1)
+    monkeypatch.setattr(c.devices, "_list_tunnels", listing)
+    monkeypatch.setattr(c.devices, "_init_connection", connect)
+    yield c
+    c.location.detach()
 
 
-def test_notices_an_unplugged_phone_without_moving_it(manager, phone):
-    manager.connect(udid="yours")
-    manager.simulator = phone
-    assert manager.get_device_info()["connected"]
-    del manager.seen["yours"]
-    assert not manager.get_device_info()["connected"]
+def test_connects_to_the_phone_you_picked(link):
+    assert link.connect(udid="yours")["udid"] == "yours"
+    assert link.connect(udid="mine")["connection_type"] == "USB"
+    assert link.connect(udid="mine", wifi=True)["connection_type"] == "WiFi"
+
+
+def test_says_so_when_the_phone_is_not_there(link):
+    with pytest.raises(NoPhone, match="top right"):
+        link.connect(udid="someone-else", retries=1)
+    link.seen = {}
+    with pytest.raises(NoPhone, match="Plug it in"):
+        link.connect(retries=1)
+
+
+def test_notices_an_unplugged_phone_without_moving_it(link):
+    link.connect(udid="yours")
+    assert link.info()["connected"]
+    del link.seen["yours"]
+    link.check()
+    info = link.info()
+    assert not info["connected"] and info["connection_type"] is None
+    phone = link.phones[YOURS["address"]]
     assert phone.sent == [] and phone.cleared == 0
+    with pytest.raises(NoPhone):
+        link.location.set_location(1, 2)
+
+
+def test_a_slow_or_failed_look_is_not_a_disconnect(link):
+    link.connect(udid="mine")
+    seen, link.seen = link.seen, None
+    link.check()
+    link.check()
+    assert link.info()["connected"]
+    link.seen = seen
+    link.check()
+    assert link.info()["connected"] and link.tries == 1
+    link.seen = None
+    for _ in range(3):
+        link.check()
+    assert not link.info()["connected"], "a tunnel that never answers is gone"
+
+
+def test_a_phone_that_returns_is_connected_again_and_gets_its_place(link):
+    link.connect(udid="mine")
+    link.location.set_location(40, -74)
+    link.seen = {"yours": [YOURS]}
+    link.check()
+    assert not link.info()["connected"]
+    link.seen["mine"] = [{**USB, "address": "fd00::9"}]
+    link.check()
+    assert link.info()["connected"]
+    assert link.phones["fd00::9"].sent[0] == (40, -74)
+
+
+def test_a_replug_between_two_looks_is_noticed(link):
+    """The phone is listed both times, but at a new address, so the old connection is dead."""
+    link.connect(udid="mine")
+    link.seen["mine"] = [{**USB, "port": 99}]
+    link.check()
+    assert link.info()["connected"] and link.tries == 2
+
+
+def test_pulling_the_cable_moves_to_wifi(link):
+    link.connect(udid="mine")
+    link.seen["mine"] = [WIFI]
+    link.check()
+    assert link.info()["connection_type"] == "WiFi"
+
+
+def test_the_app_never_picks_another_phone_by_itself(link):
+    link.connect(udid="mine")
+    link.location.set_location(40, -74)
+    del link.seen["mine"]
+    for _ in range(3):
+        link.check()
+    with pytest.raises(NoPhone, match="top right"):
+        link.connect(retries=1)
+    assert not link.info()["connected"]
+    assert YOURS["address"] not in link.phones
+
+
+def test_it_tries_once_each_time_the_phone_returns(link):
+    link.connect(udid="mine")
+    del link.seen["mine"]
+    link.check()
+    link.seen["mine"] = [USB]
+    link.refuse.add(USB["address"])
+    for _ in range(5):
+        link.check()
+    assert link.tries == 2
+    del link.seen["mine"]
+    link.check()
+    link.seen["mine"], link.refuse = [USB], set()
+    link.check()
+    assert link.info()["connected"] and link.tries == 3
+
+
+def test_after_a_failed_switch_nothing_is_connected(link):
+    link.connect(udid="mine")
+    link.location.set_location(40, -74)
+    link.refuse.add(YOURS["address"])
+    with pytest.raises(NoPhone, match="Developer Mode"):
+        link.connect(udid="yours", retries=1)
+    old = link.phones[USB["address"]]
+    count = len(old.sent)
+    with pytest.raises(NoPhone):
+        link.location.set_location(1, 2)
+    for _ in range(3):
+        link.check()
+    assert not link.info()["connected"] and len(old.sent) == count
+
+
+def test_switching_phones_moves_neither(link):
+    link.connect(udid="mine")
+    link.location.set_location(40, -74)
+    link.connect(udid="yours")
+    assert link.phones[YOURS["address"]].sent == []
+    assert link.location.status()["location"] is None
+
+
+def test_a_phone_that_will_not_take_its_place_back_is_not_connected(link, monkeypatch):
+    link.connect(udid="mine")
+    link.location.set_location(40, -74)
+
+    async def connect(address, port):
+        link.devices.simulator = Phone()
+        link.devices.simulator.broken = True
+
+    monkeypatch.setattr(link.devices, "_init_connection", connect)
+    with pytest.raises(Problem):
+        link.connect(udid="mine")
+    assert not link.info()["connected"]
+
+
+def test_connect_during_the_first_attempt_shares_it(link, monkeypatch):
+    waiting, ready = threading.Event(), threading.Event()
+
+    def slow_tunnel():
+        waiting.set()
+        ready.wait(5)
+
+    monkeypatch.setattr(tunnel_service, "ensure_tunnel", slow_tunnel)
+    link.start()
+    waiting.wait(5)
+    assert link.info()["connecting"]
+    pressed = threading.Thread(target=link.connect)
+    pressed.start()
+    ready.set()
+    pressed.join(5)
+    assert link.info()["connected"] and link.tries == 1
+    link.close()
+
+
+def test_closing_lets_go_of_the_phone_and_the_tunnel(link, monkeypatch):
+    stopped = []
+    monkeypatch.setattr(tunnel_service, "stop_tunnel", lambda: stopped.append(1))
+    link.connect(udid="mine")
+    link.location.set_location(40, -74)
+    link.close()
+    link.close()
+    assert stopped == [1] and not link.info()["connected"]
+    with pytest.raises(NoPhone):
+        link.location.set_location(1, 2)
+
+
+def test_a_refused_password_is_reported(link, monkeypatch):
+    def refused():
+        raise TunnelError("The admin prompt was not accepted.")
+
+    monkeypatch.setattr(tunnel_service, "ensure_tunnel", refused)
+    with pytest.raises(TunnelError):
+        link.connect()
+    assert link.tries == 0

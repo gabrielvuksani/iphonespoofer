@@ -1,16 +1,19 @@
+"""Finds iPhones through the tunnel and connects to one."""
+
 import asyncio
-import atexit
+import concurrent.futures
 import threading
 import time
 
 import requests as http_requests
-
 from pymobiledevice3.remote.remote_service_discovery import RemoteServiceDiscoveryService
 from pymobiledevice3.services.dvt.instruments.dvt_provider import DvtProvider
 from pymobiledevice3.services.dvt.instruments.location_simulation import LocationSimulation
 
+import tunnel_service
+from errors import NoPhone
 
-TUNNELD_PORT = 49151
+FAILED_LOOKS_ALLOWED = 2    # in a row, before a silent tunnel counts as gone
 
 
 class AsyncBridge:
@@ -25,33 +28,32 @@ class AsyncBridge:
         asyncio.set_event_loop(self.loop)
         self.loop.run_forever()
 
-    def run(self, coro):
+    def run(self, coro, timeout=30):
         future = asyncio.run_coroutine_threadsafe(coro, self.loop)
-        return future.result(timeout=30)
+        try:
+            return future.result(timeout)
+        except concurrent.futures.TimeoutError:
+            future.cancel()  # or it could still reach the phone later, after something newer
+            raise
 
 
 class DeviceManager:
     def __init__(self):
-        self.rsd = None
-        self.provider = None
-        self.simulator = None
         self.bridge = AsyncBridge()
-        self.device_info = {
-            "name": None,
-            "ios_version": None,
-            "udid": None,
-            "model": None,
-            "connected": False,
-            "connection_type": None,
-        }
-        atexit.register(self.shutdown)
+        self.simulator = None
+        self.tunnel = None      # the exact tunnel in use
+        self.wanted = None      # the phone the person uses, remembered while it is away
+        self._rsd = None
+        self._provider = None
+        self._about = {}
+        self._failed_looks = 0
 
-    # ── Tunnel discovery ───────────────────────────────────
+    # ── Finding phones ─────────────────────────────────────
 
     @staticmethod
     def _list_tunnels(timeout=3):
         """Every phone the tunnel can see right now, as {udid, type, address, port}."""
-        data = http_requests.get(f"http://127.0.0.1:{TUNNELD_PORT}", timeout=timeout).json()
+        data = http_requests.get(tunnel_service.TUNNELD_URL, timeout=timeout).json()
         return [
             {
                 "udid": udid,
@@ -63,103 +65,100 @@ class DeviceManager:
             for entry in entries
         ]
 
-    def _find_tunnel(self, prefer_wifi=False, udid=None, retries=15, delay=2):
+    def look(self):
+        """The tunnels in sight, or None when it is too early to say."""
+        try:
+            tunnels = self._list_tunnels()
+        except (http_requests.RequestException, ValueError, KeyError):
+            self._failed_looks += 1
+            return None if self._failed_looks <= FAILED_LOOKS_ALLOWED else []
+        self._failed_looks = 0
+        return tunnels
+
+    def _find_tunnel(self, prefer_wifi, udid, retries, delay=2):
         """Wait for a phone. Picks the one asked for, over the preferred connection if it has it."""
         wanted = "WiFi" if prefer_wifi else "USB"
+        others = False
         for attempt in range(retries):
             if attempt:
                 time.sleep(delay)
             try:
-                found = [t for t in self._list_tunnels(timeout=5) if udid in (None, t["udid"])]
+                tunnels = self._list_tunnels(timeout=5)
             except (http_requests.RequestException, ValueError, KeyError) as e:
                 print(f"  [{attempt + 1}/{retries}] Waiting for tunnel... ({e})")
                 continue
+            found = [t for t in tunnels if udid in (None, t["udid"])]
             if found:
                 return next((t for t in found if t["type"] == wanted), found[0])
+            others = bool(tunnels)
             print(f"  [{attempt + 1}/{retries}] No iPhone found yet")
-        raise ConnectionError(
+        if others:
+            raise NoPhone("The iPhone you were using is not here. To use another one, pick it from the menu at the top right.")
+        raise NoPhone(
             "No iPhone found. Plug it in, unlock it, tap Trust, and check that "
             "Developer Mode is on in Settings > Privacy & Security."
         )
 
     def get_all_devices(self):
         """Each phone once, with the ways it can be reached."""
-        try:
-            tunnels = self._list_tunnels()
-        except (http_requests.RequestException, ValueError, KeyError):
-            return []
         devices = {}
-        for t in tunnels:
+        for t in self.look() or []:
             devices.setdefault(t["udid"], set()).add(t["type"])
         return [{"udid": udid, "connection_types": sorted(types)} for udid, types in devices.items()]
 
-    # ── Connection management ──────────────────────────────
+    # ── Connecting ─────────────────────────────────────────
 
-    async def _init_connection(self, tunnel_address, tunnel_port):
-        self.rsd = RemoteServiceDiscoveryService((tunnel_address, tunnel_port))
-        await self.rsd.connect()
+    async def _init_connection(self, address, port):
+        self._rsd = RemoteServiceDiscoveryService((address, port))
+        await self._rsd.connect()
 
-        props = {}
-        try:
-            props = self.rsd.peer_info.get("Properties", {})
-        except Exception:
-            pass
+        props = (self._rsd.peer_info or {}).get("Properties", {})
+        self._about = {
+            "name": props.get("DeviceClass", "iPhone"),
+            "ios_version": props.get("HumanReadableProductVersionString") or props.get("OSVersion") or "Unknown",
+            "model": props.get("ProductType", "Unknown"),
+        }
 
-        self.device_info["name"] = props.get("DeviceClass", "iPhone")
-        self.device_info["ios_version"] = (
-            props.get("HumanReadableProductVersionString")
-            or props.get("OSVersion")
-            or "Unknown"
-        )
-        self.device_info["model"] = props.get("ProductType", "Unknown")
-        self.device_info["udid"] = props.get("UniqueDeviceID", self.device_info.get("udid"))
+        self._provider = DvtProvider(self._rsd)
+        await self._provider.connect()
 
-        self.provider = DvtProvider(self.rsd)
-        await self.provider.connect()
-
-        self.simulator = LocationSimulation(self.provider)
+        self.simulator = LocationSimulation(self._provider)
         await self.simulator.connect()
 
-    def connect(self, prefer_wifi=False, udid=None, retries=15, delay=2):
-        """Connect to a phone, leaving any current one first."""
+    def connect(self, prefer_wifi=False, udid=None, retries=10):
+        """Connect to a phone, leaving any current one first. Unless told otherwise, stay with the same phone."""
         self.disconnect()
-        tunnel = self._find_tunnel(prefer_wifi=prefer_wifi, udid=udid, retries=retries, delay=delay)
-        conn_type = tunnel["type"]
-        self.device_info["udid"] = tunnel["udid"]
-        self.device_info["connection_type"] = conn_type
-
-        self.bridge.run(self._init_connection(tunnel["address"], tunnel["port"]))
-
-        self.device_info["connected"] = True
-        print(f"[+] Connected ({conn_type}): {self.device_info['name']} | "
-              f"iOS {self.device_info['ios_version']} | "
-              f"{self.device_info['model']}")
-        return self.get_device_info()
+        if udid:
+            self.wanted = udid
+        tunnel = self._find_tunnel(prefer_wifi, self.wanted, retries)
+        try:
+            self.bridge.run(self._init_connection(tunnel["address"], tunnel["port"]))
+        except Exception as e:
+            print(f"[!] Could not connect: {e!r}")
+            self.disconnect()
+            raise NoPhone("The iPhone was found but did not connect. Unlock it, check that Developer Mode is on, and try again.") from e
+        self.tunnel = tunnel
+        self.wanted = tunnel["udid"]
+        print(f"[+] Connected over {tunnel['type']}")
 
     def disconnect(self):
-        """Disconnect from the current device."""
-        if self.provider:
-            try:
-                self.bridge.run(self.provider.close())
-            except Exception:
-                pass
-            self.provider = None
-            self.simulator = None
-        if self.rsd:
-            try:
-                self.bridge.run(self.rsd.close())
-            except Exception:
-                pass
-            self.rsd = None
-        self.device_info["connected"] = False
-        self.device_info["connection_type"] = None
+        self.tunnel = self.simulator = None
+        self._about = {}
+        for service in (self._provider, self._rsd):
+            if service:
+                try:
+                    self.bridge.run(service.close(), timeout=5)
+                except Exception:
+                    pass  # it is already gone
+        self._provider = self._rsd = None
 
-    def get_device_info(self):
-        """What we know about the phone. Says connected only while the tunnel still sees it."""
-        info = dict(self.device_info)
-        if info["connected"]:
-            info["connected"] = any(d["udid"] == info["udid"] for d in self.get_all_devices())
-        return info
-
-    def shutdown(self):
-        self.disconnect()
+    def info(self):
+        tunnel = self.tunnel or {}
+        return {
+            "connected": bool(tunnel),
+            "udid": tunnel.get("udid"),
+            "connection_type": tunnel.get("type"),
+            "name": self._about.get("name"),
+            "ios_version": self._about.get("ios_version"),
+            "model": self._about.get("model"),
+        }
