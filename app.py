@@ -26,8 +26,28 @@ app = Flask(__name__)
 connection = Connection()
 save_file = None    # set by the app's own window: asks where to save, and says whether it did
 
-# Rate limit for search
-_last_search_time = 0
+
+class Pace:
+    """Keeps the requests to one service at least this many seconds apart, also when they come side by side."""
+
+    def __init__(self, gap):
+        self._gap = gap
+        self._free = 0
+        self._lock = threading.Lock()
+
+    def next_turn(self):
+        with self._lock:
+            turn = max(time.monotonic(), self._free)
+            self._free = turn + self._gap
+            return turn
+
+    def wait(self):
+        turn = self.next_turn()
+        time.sleep(max(0, turn - time.monotonic()))
+
+
+photon = Pace(0.3)
+nominatim = Pace(1)     # its rules allow one a second
 
 
 @app.before_request
@@ -223,29 +243,25 @@ def _parse_nominatim(data):
 
 @app.route("/api/search")
 def api_search():
-    """Photon answers while someone types. Nominatim's rules forbid that, so it is asked only on Enter."""
-    global _last_search_time
+    """Photon answers while someone types. Nominatim's rules forbid that, so it is asked only on Enter, if Photon found nothing."""
     query = request.args.get("q", "").strip()
     if not query:
         return jsonify([])
 
-    now = time.time()
-    wait = 0.3 - (now - _last_search_time)
-    if wait > 0:
-        time.sleep(wait)
-    _last_search_time = time.time()
-
-    services = [("https://photon.komoot.io/api/", {"q": query, "limit": 15}, _parse_photon)]
+    services = [(photon, "https://photon.komoot.io/api/", {"q": query, "limit": 15}, _parse_photon)]
     if request.args.get("enter"):
-        services.append(("https://nominatim.openstreetmap.org/search",
+        services.append((nominatim, "https://nominatim.openstreetmap.org/search",
                          {"q": query, "format": "json", "limit": 10, "addressdetails": 0}, _parse_nominatim))
 
     results, answered = [], False
-    for url, params, parse in services:
+    for pace, url, params, parse in services:
+        pace.wait()
         try:
             answer = http_requests.get(url, params=params, headers={"User-Agent": "iPhoneSpoofer/1.0"}, timeout=5)
-            results.extend(parse(answer.json()))
+            results = parse(answer.json())
             answered = True
+            if results:
+                break
         except Exception as e:
             print(f"[!] Search failed: {e!r}")
     if not answered:

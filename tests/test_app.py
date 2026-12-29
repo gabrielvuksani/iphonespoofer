@@ -308,27 +308,60 @@ def test_a_cancelled_or_failed_export_is_not_called_saved(client, tmp_path, monk
 
 # ── Search ─────────────────────────────────────────────────────
 
-def test_only_enter_asks_nominatim(client, monkeypatch):
-    asked = []
+@pytest.fixture
+def services(monkeypatch):
+    """Stands in for both search services, and for the time that passes."""
+    import types
 
-    class Answer:
-        def __init__(self, url):
-            self.url = url
-
-        def json(self):
-            if "photon" in self.url:
-                return {"features": [{"properties": {"name": "Paris"}, "geometry": {"coordinates": [2.35, 48.85]}}]}
-            return [{"display_name": "Paris, Texas", "lat": "33.66", "lon": "-95.55"}]
+    seen = types.SimpleNamespace(photon=["Paris"], asked=[], now=100.0)
 
     def get(url, **kwargs):
-        asked.append(url.split("/")[2])
-        return Answer(url)
+        host = url.split("/")[2]
+        seen.asked.append((host, seen.now))
+        if "photon" not in host:
+            return types.SimpleNamespace(json=lambda: [{"display_name": "Paris, Texas", "lat": "33.66", "lon": "-95.55"}])
+        if seen.photon is None:
+            raise app.http_requests.ConnectionError()
+        found = [{"properties": {"name": n}, "geometry": {"coordinates": [2.35, 48.85]}} for n in seen.photon]
+        return types.SimpleNamespace(json=lambda: {"features": found})
+
+    def sleep(seconds):
+        seen.now += seconds
 
     monkeypatch.setattr(app.http_requests, "get", get)
-    assert [r["display_name"] for r in client.get("/api/search?q=paris").json] == ["Paris"]
-    assert asked == ["photon.komoot.io"]
-    assert len(client.get("/api/search?q=paris&enter=1").json) == 2
-    assert asked[1:] == ["photon.komoot.io", "nominatim.openstreetmap.org"]
+    monkeypatch.setattr(app, "time", types.SimpleNamespace(monotonic=lambda: seen.now, sleep=sleep, time=time.time))
+    monkeypatch.setattr(app, "photon", app.Pace(0.3))
+    monkeypatch.setattr(app, "nominatim", app.Pace(1))
+    return seen
+
+
+def test_nominatim_is_only_asked_on_enter_and_when_photon_found_nothing(client, services):
+    def search(query):
+        services.asked.clear()
+        names = [r["display_name"] for r in client.get("/api/search?q=" + query).json]
+        return names, [host.split(".")[0] for host, _ in services.asked]
+
+    assert search("paris") == (["Paris"], ["photon"])
+    assert search("paris&enter=1") == (["Paris"], ["photon"])
+    services.photon = []
+    assert search("paris") == ([], ["photon"])
+    assert search("paris&enter=1") == (["Paris, Texas"], ["photon", "nominatim"])
+    services.photon = None
+    assert search("paris&enter=1") == (["Paris, Texas"], ["photon", "nominatim"])
+
+
+def test_nominatim_is_asked_at_most_once_a_second(client, services):
+    services.photon = []
+    for _ in range(4):
+        client.get("/api/search?q=paris&enter=1")
+    times = [at for host, at in services.asked if "nominatim" in host]
+    assert len(times) == 4 and all(b - a >= 1 for a, b in zip(times, times[1:]))
+
+
+def test_searches_at_the_same_moment_each_wait_their_turn(services):
+    """The turn is taken before the wait, so requests side by side cannot take the same one."""
+    pace = app.Pace(1)
+    assert [pace.next_turn() - services.now for _ in range(3)] == [0, 1, 2]
 
 
 @pytest.mark.parametrize("answers, expected", [
