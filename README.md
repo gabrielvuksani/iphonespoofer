@@ -16,7 +16,7 @@ It uses the same developer feature Xcode uses to test apps, through [pymobiledev
 
 ## What you need
 
-- A Mac with Apple silicon (M1 or later) and macOS 11 or newer. On an Intel Mac, build the app yourself as shown below.
+- A Mac with Apple silicon (M1 or later) and macOS 12.3 or newer. On an Intel Mac, build the app yourself as shown below.
 - Or a PC with Windows 10 or 11 and [iTunes](https://www.apple.com/itunes/).
 - An iPhone with iOS 17 or newer, which means an iPhone XR, XS or later.
 - A cable for the first connection. After that Wi-Fi works too.

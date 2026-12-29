@@ -102,10 +102,12 @@ fi
 [ -x "$APP_EXE" ] || stop "The build made no app."
 
 # The app needs the newest macOS that any file inside it was built for.
-MIN_MACOS="$({ find "$APP_DIR" -type f \( -perm +111 -o -name '*.so' -o -name '*.dylib' \) -exec otool -l {} + 2>/dev/null || true; } \
+BUILT_FOR="$({ find "$APP_DIR" -type f \( -perm +111 -o -name '*.so' -o -name '*.dylib' \) -exec otool -l {} + 2>/dev/null || true; } \
     | awk '$1 == "cmd" { old = ($2 == "LC_VERSION_MIN_MACOSX") } $1 == "minos" || (old && $1 == "version") { print $2 }' \
     | sort -t. -k1,1n -k2,2n | tail -1)"
-[ -n "$MIN_MACOS" ] || stop "Could not tell which macOS the app needs."
+[ -n "$BUILT_FOR" ] || stop "Could not tell which macOS the app needs."
+# The page uses dialogs that the Mac's web view has had since 12.3.
+MIN_MACOS="$(printf '%s\n' "$BUILT_FOR" 12.3 | sort -t. -k1,1n -k2,2n | tail -1)"
 
 # Write Info.plist with proper metadata
 cat > "$APP_DIR/Contents/Info.plist" << PLIST
