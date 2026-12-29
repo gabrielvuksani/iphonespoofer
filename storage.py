@@ -7,7 +7,7 @@ import shutil
 import threading
 import uuid
 
-from errors import StorageError
+from errors import OutOfDate, StorageError
 
 
 def _get_data_dir():
@@ -86,6 +86,17 @@ class SavedList:
     def delete(self, value):
         with self._lock:
             self._write([item for item in self.read() if str(item.get(self._key)) != str(value)])
+
+    def delete_shown(self, item):
+        """Delete exactly this one, as a page shows it. By now its name can stand for something else."""
+        with self._lock:
+            items = self.read()
+            if item in items:
+                items.remove(item)
+                self._write(items)
+            elif any(other.get(self._key) == item.get(self._key) for other in items):
+                raise OutOfDate(f"Another window changed \"{item.get(self._key)}\", so it was not deleted. "
+                                "The list shows it as it is now.")
 
     def clear(self):
         with self._lock:

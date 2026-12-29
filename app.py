@@ -327,7 +327,7 @@ def api_saved_add():
 
 @app.route("/api/saved", methods=["DELETE"])
 def api_saved_delete():
-    storage.places.delete(_body().get("name"))
+    storage.places.delete_shown(_body())
     return jsonify({})
 
 
@@ -396,7 +396,7 @@ def api_profiles_save():
 
 @app.route("/api/profiles", methods=["DELETE"])
 def api_profiles_delete():
-    storage.profiles.delete(_body().get("name"))
+    storage.profiles.delete_shown(_body())
     return jsonify({})
 
 

@@ -27,7 +27,7 @@ def test_a_missing_file_is_an_empty_list():
 @pytest.mark.parametrize("content", ["[{", '{"name": "Home"}', "[1]", "\x00"])
 def test_a_file_it_cannot_understand_is_never_replaced(saved, content):
     Path(saved.path).write_text(content, encoding="utf-8")
-    for change in (saved.read, lambda: saved.save({"name": "New", "id": "1"}), lambda: saved.delete("New")):
+    for change in (saved.read, lambda: saved.save({"name": "New", "id": "1"}), lambda: saved.delete("New"), lambda: saved.delete_shown({"name": "New"})):
         with pytest.raises(StorageError, match="Nothing was changed"):
             change()
     assert Path(saved.path).read_text(encoding="utf-8") == content
@@ -58,6 +58,17 @@ def test_named_routes_stay_until_deleted():
     assert len(storage.routes.read()) == 60
     storage.routes.delete("7")
     assert "7" not in [r["id"] for r in storage.routes.read()]
+
+
+def test_an_item_from_an_older_version_can_be_deleted():
+    """It can hold more than this version knows, and there can be two of one name."""
+    old = [{"name": "Home", "lat": 1, "lon": 2, "category": "work"}, {"name": "Home", "lat": 3, "lon": 4}, {"lat": 5, "lon": 6}]
+    Path(storage.places.path).write_text(json.dumps(old), encoding="utf-8")
+    storage.places.delete_shown(old[1])
+    assert storage.places.read() == [old[0], old[2]]
+    storage.places.delete_shown(old[2])
+    storage.places.delete_shown(old[0])
+    assert storage.places.read() == []
 
 
 def test_clearing_deletes_the_file():

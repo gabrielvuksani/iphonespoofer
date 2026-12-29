@@ -127,7 +127,7 @@ def test_saved_things_do_not_need_a_phone(client):
         if "id" in listed[0]:
             assert client.delete(f"{address}/{listed[0]['id']}").status_code == 200
         else:
-            assert client.delete(address, json={"name": listed[0]["name"]}).status_code == 200
+            assert client.delete(address, json=listed[0]).status_code == 200
         assert client.get(address).json == []
 
 
@@ -140,9 +140,28 @@ def test_any_name_can_be_deleted_and_only_that_one(client, address, more):
         assert client.post(address, json={"name": name, "lat": 1, "lon": 2, **more}).status_code == 200
     left = list(NAMES)
     for name in reversed(NAMES):
-        assert client.delete(address, json={"name": name}).status_code == 200
+        row = next(item for item in client.get(address).json if item["name"] == name)
+        assert client.delete(address, json=row).status_code == 200
         left.remove(name)
         assert [item["name"] for item in client.get(address).json] == left
+
+
+@pytest.mark.parametrize("address, was, now", [
+    ("/api/saved", {}, {}), ("/api/profiles", {"speed": 6, "route_mode": "once"}, {"speed": 40, "route_mode": "loop"}),
+])
+def test_only_the_item_that_the_row_shows_is_deleted(client, address, was, now):
+    """Another window saved something else under that name."""
+    client.post(address, json={"name": "Morning", "lat": 40.7, "lon": -74, **was})
+    client.post(address, json={"name": "Evening", "lat": 1, "lon": 2, **was})
+    old = client.get(address).json[0]
+    client.post(address, json={"name": "Morning", "lat": 48.9, "lon": 2.3, **now})
+    before = client.get(address).json
+    refused = client.delete(address, json=old)
+    assert refused.status_code == 410 and 'Another window changed "Morning"' in refused.json["error"]
+    assert client.get(address).json == before
+    assert client.delete(address, json=before[0]).status_code == 200
+    assert [item["name"] for item in client.get(address).json] == ["Evening"]
+    assert client.delete(address, json=before[0]).status_code == 200, "it is gone already, as asked"
 
 
 def test_a_profile_is_never_loaded_by_its_name(connected, phone):

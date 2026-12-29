@@ -714,10 +714,13 @@ function fillList(id, rows, emptyText) {
             button.setAttribute("aria-label", "Delete " + row.name);
             button.addEventListener("click", () => attempt(async () => {
                 const place = [...$(id).children].indexOf(item);
-                await row.drop();
-                toast('Deleted "' + row.name + '"');
-                const left = $(id).querySelectorAll(".saved-del");
-                left[Math.min(place, left.length - 1)]?.focus();
+                try {
+                    await row.drop();
+                    toast('Deleted "' + row.name + '"');
+                } finally {
+                    const left = $(id).querySelectorAll(".saved-del");
+                    left[Math.min(place, left.length - 1)]?.focus();
+                }
             }));
             item.append(button);
         }
@@ -755,7 +758,7 @@ function timeAgo(seconds) {
 function loadSaved() {
     return loadList("saved-list", "/api/saved", "No saved locations", p => ({
         name: p.name, detail: near(p), pick: () => goTo(p.lat, p.lon),
-        drop: async () => { await remove("/api/saved", { name: p.name }); await loadSaved(); },
+        drop: () => remove("/api/saved", p).finally(loadSaved),
     }));
 }
 
@@ -789,7 +792,7 @@ function loadProfiles() {
             map.flyTo([p.lat, p.lon], 15);
             await warp(p, loaded);
         }),
-        drop: async () => { await remove("/api/profiles", { name: p.name }); await loadProfiles(); },
+        drop: () => remove("/api/profiles", p).finally(loadProfiles),
     }));
 }
 
