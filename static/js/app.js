@@ -206,7 +206,7 @@ document.addEventListener("DOMContentLoaded", () => {
     setUpDialogs();
     document.addEventListener("keydown", onKeyDown);
     document.addEventListener("click", e => {
-        if (!e.target.closest(".search-container")) hideSearch();
+        if (!e.target.closest(".search-container")) endSearch();
         if (!e.target.closest("#device-badge, #device-dropdown")) closeDeviceMenu();
     });
 
@@ -649,6 +649,7 @@ async function search(enter) {
         item.append(icon, element("div", "search-item-text", result.display_name));
         item.addEventListener("click", () => {
             endSearch();
+            box.replaceChildren(); // they are not for what the box says now
             input.value = result.display_name;
             goTo(result.lat, result.lon, 16);
         });
@@ -1135,7 +1136,7 @@ function onKeyDown(e) {
 
 function closeWhatIsOpen() {
     if (!$("device-dropdown").classList.contains("hidden")) { closeDeviceMenu(); $("device-badge").focus(); }
-    else if ($("search-results").classList.contains("visible")) hideSearch();
+    else if ($("search-results").classList.contains("visible") || document.activeElement === $("search-input")) endSearch();
     else document.querySelectorAll(".inline-form:not(.hidden)").forEach(form => form.close());
 }
 
