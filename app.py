@@ -180,49 +180,28 @@ def api_joystick_stop():
 
 # ── Search API ────────────────────────────────────────────────
 
-def _dedup_results(results):
-    seen_names = set()
-    seen_coords = []
-    out = []
-    for r in results:
-        name_key = r["display_name"].lower().strip()
-        if name_key in seen_names:
-            continue
-        lat, lon = r["lat"], r["lon"]
-        too_close = False
-        for slat, slon in seen_coords:
-            if abs(lat - slat) < 0.002 and abs(lon - slon) < 0.002:
-                too_close = True
-                break
-        if too_close:
-            continue
-        seen_names.add(name_key)
-        seen_coords.append((lat, lon))
-        out.append(r)
-    return out
+def _is_same(a, b):
+    """The same words, or the same name close by. An address next to a shop is not the shop."""
+    if a["display_name"].lower() == b["display_name"].lower():
+        return True
+    return a["name"].lower() == b["name"].lower() and abs(a["lat"] - b["lat"]) < 0.002 and abs(a["lon"] - b["lon"]) < 0.002
 
 
 def _parse_photon(data):
+    """Each place once. A house has no name of its own, so its number and street are its name."""
     results = []
     for f in data.get("features", []):
         props = f.get("properties", {})
         coords = f.get("geometry", {}).get("coordinates", [])
-        if len(coords) < 2:
+        address = " ".join(props[key] for key in ("housenumber", "street") if props.get(key))
+        name = props.get("name") or address
+        if len(coords) < 2 or not name:
             continue
-        name = props.get("name", "")
-        if not name:
-            continue
-        parts = [name]
-        for key in ("street", "city", "state", "country"):
-            val = props.get(key)
-            if val and val != name:
-                parts.append(val)
-        results.append({
-            "display_name": ", ".join(parts),
-            "lat": coords[1], "lon": coords[0],
-            "type": props.get("osm_value", props.get("type", "")),
-        })
-    return results
+        parts = [name, *(part for part in (address, *map(props.get, ("city", "state", "country"))) if part and part != name)]
+        result = {"name": name, "display_name": ", ".join(parts), "lat": coords[1], "lon": coords[0]}
+        if not any(_is_same(result, other) for other in results):
+            results.append(result)
+    return [{key: r[key] for key in ("display_name", "lat", "lon")} for r in results]
 
 
 @app.route("/api/search")
@@ -230,10 +209,10 @@ def api_search():
     query = request.args.get("q", "").strip()
     if not query:
         return jsonify([])
-    found = outside.photon.ask(params={"q": query, "limit": 15})
+    found = outside.photon.ask(params={"q": query, "limit": 15, "lang": "en"})
     if not isinstance(found.get("features"), list):
         raise outside.photon.trouble()
-    return jsonify(_dedup_results(_parse_photon(found))[:12])
+    return jsonify(_parse_photon(found)[:12])
 
 
 # ── Route API ──────────────────────────────────────────────────

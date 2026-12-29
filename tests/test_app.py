@@ -641,35 +641,77 @@ def answer(data, status=200):
     return reply
 
 
-PARIS = {"features": [{"properties": {"name": "Paris", "country": "France"}, "geometry": {"coordinates": [2.35, 48.85]}}]}
+def found(lat, lon, **properties):
+    return {"properties": properties, "geometry": {"coordinates": [lon, lat]}}
+
+
+PARIS = {"features": [found(48.85, 2.35, name="Paris", country="France")]}
 
 
 @pytest.fixture
 def web(monkeypatch):
-    """Stands in for every service, and for the time that passes."""
-    seen = types.SimpleNamespace(reply=answer(PARIS), asked=[], now=100.0)
+    """Stands in for every service. The least time between two questions is shorter here."""
+    seen = types.SimpleNamespace(reply=answer(PARIS), asked=[])
 
-    def get(url, headers=None, **kwargs):
-        seen.asked.append((url.split("/")[2], (headers or {}).get("User-Agent"), seen.now))
+    def get(url, params=None, headers=None, timeout=None):
+        seen.asked.append((url.split("/")[2], (headers or {}).get("User-Agent"), params, time.monotonic()))
         if isinstance(seen.reply, Exception):
             raise seen.reply
         return seen.reply
 
-    def sleep(seconds):
-        seen.now += seconds
-
     monkeypatch.setattr(outside.http_requests, "get", get)
-    monkeypatch.setattr(outside, "time", types.SimpleNamespace(monotonic=lambda: seen.now, sleep=sleep))
     for service in (outside.photon, outside.osrm):
         monkeypatch.setattr(service, "_free", 0)
+        monkeypatch.setattr(service, "_gap", 0.1)
     return seen
 
 
 def test_search_asks_photon_and_gives_its_name(client, web):
-    assert client.get("/api/search?q=paris").json == [{"display_name": "Paris, France", "lat": 48.85, "lon": 2.35, "type": ""}]
+    assert client.get("/api/search?q=paris").json == [{"display_name": "Paris, France", "lat": 48.85, "lon": 2.35}]
     web.reply = answer({"features": []})
     assert client.get("/api/search?q=nowhere").json == []
-    assert [(host, name) for host, name, _ in web.asked] == [("photon.komoot.io", "iPhoneSpoofer/1.0")] * 2
+    assert [(host, name) for host, name, _, _ in web.asked] == [("photon.komoot.io", "iPhoneSpoofer")] * 2
+    assert [asked["lang"] for _, _, asked, _ in web.asked] == ["en", "en"], "the app is in English"
+
+
+def search(client, web, *features):
+    web.reply = answer({"features": list(features)})
+    return [row["display_name"] for row in client.get("/api/search?q=x").json]
+
+
+def test_an_address_is_found_by_its_number_and_street(client, web):
+    where = {"city": "Cambridge", "state": "Massachusetts", "country": "United States"}
+    assert search(client, web,
+                  found(42.3626, -71.0935, housenumber="123", street="Main Street", **where),
+                  found(42.3627, -71.0936, name="Corner Shop", housenumber="125", street="Main Street", **where),
+                  found(42.3628, -71.0937, name="Town Hall", street="Main Street", **where),
+                  found(42.3629, -71.0938, street="Main Street", **where),
+                  found(42.3700, -71.1000, **where)) == [
+        "123 Main Street, Cambridge, Massachusetts, United States",
+        "Corner Shop, 125 Main Street, Cambridge, Massachusetts, United States",
+        "Town Hall, Main Street, Cambridge, Massachusetts, United States",
+        "Main Street, Cambridge, Massachusetts, United States",
+    ], "one without a name, a number or a street says nothing"
+
+
+def test_an_address_never_disappears_behind_a_place_next_to_it(client, web):
+    paris = {"city": "Paris", "country": "France"}
+    assert search(client, web,
+                  found(48.85560, 2.35850, name="Le Rivoli", housenumber="12", street="Rue de Rivoli", **paris),
+                  found(48.85561, 2.35851, housenumber="12", street="Rue de Rivoli", **paris),
+                  found(48.85570, 2.35840, housenumber="14", street="Rue de Rivoli", **paris),
+                  found(48.85560, 2.35850, name="Hotel", **paris)) == [
+        "Le Rivoli, 12 Rue de Rivoli, Paris, France", "12 Rue de Rivoli, Paris, France",
+        "14 Rue de Rivoli, Paris, France", "Hotel, Paris, France"]
+
+
+def test_the_same_place_is_listed_once(client, web):
+    tower = {"name": "Eiffel Tower", "city": "Paris"}
+    assert search(client, web,
+                  found(48.8583, 2.2945, **tower), found(48.8584, 2.2946, **tower, street="Avenue Gustave Eiffel"),
+                  found(48.8590, 2.3300, **tower),      # the same words, however far away
+                  found(36.2900, -88.3000, name="Eiffel Tower", city="Paris", state="Tennessee")) == [
+        "Eiffel Tower, Paris", "Eiffel Tower, Paris, Tennessee"]
 
 
 @pytest.mark.parametrize("reply, says", [
@@ -687,12 +729,19 @@ def test_a_search_that_did_not_work_is_not_an_empty_one(client, web, reply, says
 
 
 def test_a_service_is_not_asked_too_often(client, web):
-    for _ in range(4):
+    side_by_side = [threading.Thread(target=outside.photon.ask) for _ in range(4)]
+    for each in side_by_side:
+        each.start()
+    for each in side_by_side:
+        each.join(5)
+    for _ in range(3):
         client.get("/api/search?q=paris")
-    times = [at for _, _, at in web.asked]
-    assert all(b - a > 0.299 for a, b in zip(times, times[1:]))
-    # The turn is taken before the wait, so requests side by side cannot take the same one.
-    assert [round(outside.osrm._next_turn() - web.now) for _ in range(3)] == [0, 1, 2]
+    times = [at for _, _, _, at in web.asked]
+    assert len(times) == 7 and all(b - a > 0.06 for a, b in zip(times, times[1:])), "a busy computer notes some a little late"
+
+
+def test_the_services_get_the_time_their_rules_ask_for():
+    assert outside.osrm._gap >= 1 and outside.photon._gap >= 0.3
 
 
 @pytest.mark.parametrize("answers, expected", [

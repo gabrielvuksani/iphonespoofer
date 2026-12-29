@@ -9,7 +9,7 @@ from errors import LookupFailed
 
 
 def get(url, params=None, timeout=5):
-    return http_requests.get(url, params=params, headers={"User-Agent": "iPhoneSpoofer/1.0"}, timeout=timeout)
+    return http_requests.get(url, params=params, headers={"User-Agent": "iPhoneSpoofer"}, timeout=timeout)
 
 
 class Service:
