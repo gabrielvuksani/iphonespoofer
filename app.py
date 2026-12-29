@@ -215,7 +215,8 @@ def _parse_photon(data):
         name = props.get("name") or address
         if len(coords) < 2 or not name:
             continue
-        parts = [name, *(part for part in (address, *map(props.get, ("city", "state", "country"))) if part and part != name)]
+        town = props.get("city") or props.get("county")     # two streets of one name can be in one state, neither in a town
+        parts = [name, *(part for part in (address, town, props.get("state"), props.get("country")) if part and part != name)]
         result = {"name": name, "display_name": ", ".join(parts), "lat": coords[1], "lon": coords[0]}
         if not any(_is_same(result, other) for other in results):
             results.append(result)

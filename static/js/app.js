@@ -293,7 +293,7 @@ function renderRoute(state, before) {
     show("route-progress", running);
     show("status-route", running);
     if (starting?.lookup && !running && state.lookup?.id !== starting.lookup) starting = null; // called off elsewhere, as by a schedule
-    if (starting && state.lookup) lookupsHere.add(starting.lookup = state.lookup.id);
+    if (starting && state.lookup && !state.lookup.error) lookupsHere.add(starting.lookup = state.lookup.id);
     showSpeed();
     updateRouteButtons();
     if (running) {

@@ -767,6 +767,15 @@ def test_an_address_never_disappears_behind_a_place_next_to_it(client, web):
         "14 Rue de Rivoli, Paris, France", "Hotel, Paris, France"]
 
 
+def test_a_street_without_a_town_names_its_county(client, web):
+    texas = {"name": "Firenze Drive", "state": "Texas", "country": "United States"}
+    assert search(client, web,
+                  found(29.9, -95.5, county="Harris", **texas), found(30.3, -97.8, county="Travis", **texas),
+                  found(32.8, -96.8, county="Dallas County", city="Dallas", **texas)) == [
+        "Firenze Drive, Harris, Texas, United States", "Firenze Drive, Travis, Texas, United States",
+        "Firenze Drive, Dallas, Texas, United States"]
+
+
 def test_the_same_place_is_listed_once(client, web):
     tower = {"name": "Eiffel Tower", "city": "Paris"}
     assert search(client, web,
