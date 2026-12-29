@@ -4,7 +4,7 @@
 
 # iPhone Spoofer
 
-Change where your iPhone thinks it is, from your Mac or PC. Click a spot on the map and the phone's GPS moves there. No jailbreak, no account, no fee.
+Change where your iPhone thinks it is, from your Mac or PC. Pick a spot on the map, press Warp, and the phone's GPS moves there. No jailbreak, no account, no fee.
 
 [Download the latest version](../../releases/latest)
 
@@ -23,7 +23,7 @@ It uses the same developer feature Xcode uses to test apps, through [pymobiledev
 
 ## Set up the phone once
 
-1. Plug it in, unlock it and tap **Trust**.
+1. Plug it in with a cable, unlock it, tap **Trust** and enter its passcode.
 2. Go to **Settings > Privacy & Security > Developer Mode** and turn it on. The phone restarts.
 3. Unlock it and tap **Turn On**.
 
@@ -44,27 +44,33 @@ The app is not registered with Apple or Microsoft, so your computer stops it onc
 ## Use it
 
 1. Open the app and accept the admin prompt. The connection to the phone needs it, and your password is not stored.
-2. Click the map, then **Warp**. Or turn on **Teleport** to move with a single click.
+2. Click the map to place a marker, then press **Warp**. Or turn on **Teleport** to move with a single click.
 3. Press **Reset** to go back to your real location. Do this before you unplug.
 
-What happens if you unplug first depends on the phone. From iOS 18 the real location comes back by itself. On iOS 17 the place you set can stay until the phone restarts.
+On the map the dot is your iPhone and the pin is the marker, the place you are choosing. The marker stays where you put it while the phone moves.
+
+If you unplug without Reset, the place can stay. Over Wi-Fi the app stays connected and keeps it. When the connection ends too, the real location comes back by itself from iOS 18. On iOS 17 it can take until the phone restarts.
 
 You can also:
 
 - search for a place, or paste coordinates or a Google Maps link
-- draw a route with Shift and click, then walk, bike or drive along real roads
+- draw a route with Shift and click, or with **Add point**, then walk, bike or drive along real roads
 - steer with W A S D or the arrow keys, or wander inside a circle
 - save places, routes and profiles, and set a place for a time of day
-- open and save GPX files. A recorded track is followed exactly, a few single points along roads
+- open and save GPX files. A recorded track is followed exactly, single points along roads, up to 100 of them
 - switch between several iPhones from the badge at the top right
 
 Press `?` in the app for all the shortcuts, and `G` for what is good to know.
 
+**Links:** the long address from your browser works, with the place open in Google Maps. A short link, such as `maps.app.goo.gl/...`, does not hold the place. Open it in your browser first, then copy the address from there.
+
+**Schedules:** a schedule moves the iPhone that was connected when you made it. Made without one, it moves whichever iPhone is in use. The app has to be open. If the computer was asleep at that time, the app says the schedule was missed and does not run it late.
+
 ## If something goes wrong
 
-- **No device found:** unlock the phone, check Developer Mode, then unplug it and plug it back in.
+- **No device found:** unlock the phone, check Developer Mode, then unplug it and plug it back in. On Windows, check that iTunes is installed.
 - **The real location keeps coming back:** from iOS 18 the phone drops the place you set when the connection ends. Keep it plugged in, or connected over Wi-Fi.
-- **The phone was unplugged for a moment:** the app connects again by itself, once, and gives the phone its place back. It never picks another phone for you.
+- **The phone was unplugged for a moment:** the app connects again by itself, once. A phone that was away for less than 10 minutes gets its place back. After that it goes to its real location. The app never picks another phone for you.
 - **Port 8080 is already in use:** another app is using it. Close that app and try again.
 
 ## Your data
@@ -76,7 +82,7 @@ Your places, profiles, routes, schedules and the last 100 places you set stay on
 
 **Clear** under Recent deletes the history. To remove everything, quit the app and delete that folder. On a Mac the window keeps its theme and open panels in `~/Library/WebKit/com.iphonespoofer.app/`.
 
-The app talks to a few free services. [OpenFreeMap](https://openfreemap.org) draws the map. [Photon](https://photon.komoot.io) and [Nominatim](https://nominatim.org) get what you type in search, Nominatim only when you press Enter. [OSRM](https://project-osrm.org) gets the points of a route, but not of a recorded track. ipinfo.io or ipwho.is see your IP address, to open the map near you.
+The app talks to a few free services. [OpenFreeMap](https://openfreemap.org) draws the map. [Photon](https://photon.komoot.io) and [Nominatim](https://nominatim.org) get what you type in search, Nominatim only when you press Enter and Photon found nothing. [OSRM](https://project-osrm.org) gets the points of a route, but not of a recorded track. ipinfo.io or ipwho.is see your IP address, to open the map near you.
 
 ## Work on it
 
@@ -87,9 +93,20 @@ sudo ./start.sh           # Mac
 start.bat                 # Windows
 ```
 
+To run the tests on a Mac:
+
 ```bash
-pip install -r requirements.txt pytest
-python -m pytest
+"$(./find_python.sh)" -m venv .venv
+.venv/bin/python3 -m pip install -r requirements.txt pytest
+.venv/bin/python3 -m pytest
+```
+
+On Windows:
+
+```bat
+py -m venv .venv
+.venv\Scripts\python -m pip install -r requirements.txt pytest
+.venv\Scripts\python -m pytest
 ```
 
 ```bash

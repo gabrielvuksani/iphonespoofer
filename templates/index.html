@@ -19,31 +19,12 @@
                 <svg width="52" height="52" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="1.5"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0118 0z"/><circle cx="12" cy="10" r="3"/></svg>
             </div>
             <h1 class="ob-title">iPhone Location Spoofer</h1>
-            <p class="ob-sub">Click a spot on the map and your iPhone's GPS moves there.</p>
+            <p class="ob-sub">Pick a spot on the map, press Warp, and your iPhone's GPS moves there.</p>
             <button class="btn btn-blue ob-btn" onclick="obNext(2)">Set Up Your Device</button>
             <button class="btn btn-ghost ob-btn-skip" onclick="obSkip()">Skip, my iPhone is set up</button>
         </div>
         <div class="ob-page hidden" id="ob-page-2">
             <div class="ob-badge">Step 1 of 3</div>
-            <h2 class="ob-title">Enable Developer Mode</h2>
-            <p class="ob-sub">This is required for your iPhone to accept simulated locations. It is a built-in Apple feature, and you can turn it off again.</p>
-            <div class="ob-instructions">
-                <div class="ob-instr-step"><span class="ob-instr-num">1</span><span>Open <strong>Settings</strong> on your iPhone</span></div>
-                <div class="ob-instr-step"><span class="ob-instr-num">2</span><span>Go to <strong>Privacy & Security</strong></span></div>
-                <div class="ob-instr-step"><span class="ob-instr-num">3</span><span>Scroll down and tap <strong>Developer Mode</strong></span></div>
-                <div class="ob-instr-step"><span class="ob-instr-num">4</span><span>Toggle it <strong>ON</strong> and restart your iPhone when prompted</span></div>
-            </div>
-            <div class="ob-note">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
-                <span>Don't see Developer Mode? You need iOS 17 or newer, and the phone must have been connected to Xcode or another developer tool once.</span>
-            </div>
-            <div class="ob-nav">
-                <button class="btn btn-ghost" onclick="obNext(1)">Back</button>
-                <button class="btn btn-blue" onclick="obNext(3)">Next</button>
-            </div>
-        </div>
-        <div class="ob-page hidden" id="ob-page-3">
-            <div class="ob-badge">Step 2 of 3</div>
             <h2 class="ob-title">Connect & Trust</h2>
             <p class="ob-sub">Plug your iPhone into your computer with a USB cable.</p>
             <div class="ob-instructions">
@@ -55,6 +36,26 @@
             <div class="ob-note">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
                 <span>No dialog? Unplug and replug the cable, or go to Settings &rarr; General &rarr; Transfer or Reset &rarr; Reset Location & Privacy.</span>
+            </div>
+            <div class="ob-nav">
+                <button class="btn btn-ghost" onclick="obNext(1)">Back</button>
+                <button class="btn btn-blue" onclick="obNext(3)">Next</button>
+            </div>
+        </div>
+        <div class="ob-page hidden" id="ob-page-3">
+            <div class="ob-badge">Step 2 of 3</div>
+            <h2 class="ob-title">Turn On Developer Mode</h2>
+            <p class="ob-sub">This is required for your iPhone to accept simulated locations. It is a built-in Apple feature, and you can turn it off again.</p>
+            <div class="ob-instructions">
+                <div class="ob-instr-step"><span class="ob-instr-num">1</span><span>Open <strong>Settings</strong> on your iPhone</span></div>
+                <div class="ob-instr-step"><span class="ob-instr-num">2</span><span>Go to <strong>Privacy & Security</strong></span></div>
+                <div class="ob-instr-step"><span class="ob-instr-num">3</span><span>Scroll down and tap <strong>Developer Mode</strong></span></div>
+                <div class="ob-instr-step"><span class="ob-instr-num">4</span><span>Turn it <strong>on</strong>. The phone restarts</span></div>
+                <div class="ob-instr-step"><span class="ob-instr-num">5</span><span>Unlock it and tap <strong>Turn On</strong></span></div>
+            </div>
+            <div class="ob-note">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+                <span>Don't see Developer Mode? You need iOS 17 or newer, and the phone must have been connected to Xcode or another developer tool once.</span>
             </div>
             <div class="ob-nav">
                 <button class="btn btn-ghost" onclick="obNext(2)">Back</button>
@@ -95,10 +96,10 @@
             <label class="ob-check"><input type="checkbox" id="ob-dismiss" checked /> Don't show this again</label>
         </div>
         <div class="ob-dots">
-            <span class="ob-dot active" data-page="1"></span>
-            <span class="ob-dot" data-page="2"></span>
-            <span class="ob-dot" data-page="3"></span>
-            <span class="ob-dot" data-page="4"></span>
+            <span class="ob-dot active"></span>
+            <span class="ob-dot"></span>
+            <span class="ob-dot"></span>
+            <span class="ob-dot"></span>
         </div>
     </div>
 </dialog>
@@ -153,9 +154,9 @@
         </div>
         <!-- Setup guide (shown when no device) -->
         <div id="setup-guide">
-            <div class="setup-step"><span class="setup-dot"></span> Connect iPhone via USB or WiFi</div>
-            <div class="setup-step"><span class="setup-dot"></span> Tap "Trust This Computer"</div>
-            <div class="setup-step"><span class="setup-dot"></span> Enable Developer Mode</div>
+            <div class="setup-step"><span class="setup-dot"></span> Plug in your iPhone and unlock it</div>
+            <div class="setup-step"><span class="setup-dot"></span> Tap Trust</div>
+            <div class="setup-step"><span class="setup-dot"></span> Turn on Developer Mode</div>
             <div class="btn-group" style="margin-top:6px">
                 <button id="btn-connect" class="btn btn-blue btn-xs">Connect USB</button>
                 <button id="btn-connect-wifi" class="btn btn-ghost btn-xs">Connect WiFi</button>
@@ -404,7 +405,7 @@
         </div>
         <div class="shortcuts-body">
             <div class="shortcut-row"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> or Arrows<span>Joystick movement</span></div>
-            <div class="shortcut-row"><kbd>Shift</kbd> + Click<span>Add route waypoint</span></div>
+            <div class="shortcut-row"><kbd>Shift</kbd> + Click<span>Add a route point</span></div>
             <div class="shortcut-row"><kbd>T</kbd><span>Toggle teleport mode</span></div>
             <div class="shortcut-row"><kbd>G</kbd><span>Good to know</span></div>
             <div class="shortcut-row"><kbd>Esc</kbd><span>Close what is open</span></div>
