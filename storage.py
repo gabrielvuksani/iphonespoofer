@@ -85,7 +85,7 @@ class SavedList:
 
     def delete(self, value):
         with self._lock:
-            self._write([item for item in self.read() if item.get(self._key) != value])
+            self._write([item for item in self.read() if str(item.get(self._key)) != str(value)])
 
     def clear(self):
         with self._lock:

@@ -472,6 +472,78 @@ def test_schedules_that_cannot_be_read_from_the_start(watch, connected, phone):
     assert '"Work" (08:00)' in notices(connected)[-1]
 
 
+DAMAGE = {
+    "days": [1, "monday", None, ["mon", 5], ["someday"], {"mon": 1}], "time": [None, 800, "8:00", "25:00", ""],
+    "lat": [None, "north", 91], "lon": [[], 181], "phone": [7, ["mine"], {}], "name": [None, 5], "enabled": ["no", 0],
+}
+
+
+@pytest.mark.parametrize("key, value", [(key, value) for key, values in DAMAGE.items() for value in values])
+def test_one_damaged_schedule_does_not_stop_the_others(connected, phone, key, value):
+    storage.schedules.save({"id": "1", **AT_8, "name": "Broken", "lat": 1, "phone": "mine", key: value})
+    storage.schedules.save({"id": "2", **AT_8, "phone": "mine"})
+    watch = app.ScheduleWatch()
+    watch.check(at(7, 59))
+    said = connected.get("/api/status").json["notices"]
+    assert len(said) == 1 and "is damaged, so it does not run" in said[0]["text"]
+    assert f'The schedule "{"Broken" if key != "name" else value or "No name"}"' in said[0]["text"]
+    connected.delete(f"/api/notices/{said[0]['id']}")
+    watch.check(at(8, 0))
+    assert phone.sent[0] == (10, 20) and not any(lat == 1 for lat, _ in phone.sent), "the damaged one goes nowhere"
+    watch.check(at(8, 1))
+    assert notices(connected) == [], "it was named, read and closed"
+    assert [s["damaged"] for s in connected.get("/api/schedules").json] == [True, False]
+    assert connected.delete("/api/schedules/1").status_code == 200 and len(connected.get("/api/schedules").json) == 1
+
+
+@pytest.mark.parametrize("row", [{"id": 5}, {}, {"id": None, "days": 1}])
+def test_any_row_in_the_schedules_can_be_deleted(client, row):
+    Path(storage.schedules.path).write_text(json.dumps([{**AT_8, "id": "1"}, {**AT_8, **row}]), encoding="utf-8")
+    assert client.delete(f"/api/schedules/{client.get('/api/schedules').json[1]['id']}").status_code == 200
+    assert [s["id"] for s in client.get("/api/schedules").json] == ["1"]
+
+
+def test_a_schedule_that_was_repaired_runs_and_is_named_again_when_it_breaks_again(connected, phone):
+    watch = app.ScheduleWatch()
+    for minute, days in ((57, 1), (58, ["mon"]), (59, 1)):
+        storage.schedules.save({"id": "1", **AT_8, "days": days})
+        watch.check(at(7, minute))
+        for said in connected.get("/api/status").json["notices"]:
+            assert days == 1
+            connected.delete(f"/api/notices/{said['id']}")
+    storage.schedules.save({"id": "1", **AT_8, "days": ["mon"]})
+    watch.check(at(8, 0))
+    assert phone.sent[0] == (10, 20) and notices(connected) == []
+
+
+def test_a_schedule_from_an_older_version_is_not_damaged(connected):
+    storage.schedules.save({"id": "1767000000000", "name": "Old", "lat": 1.0, "lon": 2, "time": "08:00", "days": list(app.DAYS), "enabled": True})
+    storage.schedules.save({"id": "2", **AT_8})
+    assert [s["damaged"] for s in connected.get("/api/schedules").json] == [False, False]
+
+
+def test_nothing_ends_the_schedules(connected, monkeypatch):
+    """Whatever goes wrong in one minute, the next one is looked at too, and it is said."""
+    class Enough(BaseException):
+        pass
+
+    checked = []
+
+    def check(watch, now):
+        checked.append(now)
+        raise RuntimeError("nobody thought of this")
+
+    def sleep(seconds):
+        if len(checked) == 3:
+            raise Enough
+
+    monkeypatch.setattr(app.ScheduleWatch, "check", check)
+    monkeypatch.setattr(app, "time", types.SimpleNamespace(sleep=sleep))
+    with pytest.raises(Enough):
+        app._schedule_loop()
+    assert len(checked) == 3 and len(notices(connected)) == 1 and "schedules" in notices(connected)[0]
+
+
 def test_a_schedule_that_ends_a_movement_says_so(connected, phone):
     """Someone may come back to a phone that is not where they left it."""
     storage.schedules.save({"id": "1", **AT_8, "phone": "mine"})

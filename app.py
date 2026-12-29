@@ -400,7 +400,7 @@ def api_profiles_delete():
 
 @app.route("/api/schedules")
 def api_schedules_list():
-    return jsonify(storage.schedules.read())
+    return jsonify([{**s, "id": str(s.get("id")), "damaged": _is_damaged(s)} for s in storage.schedules.read()])
 
 
 @app.route("/api/schedules", methods=["POST"])
@@ -431,8 +431,21 @@ def api_schedules_delete(schedule_id):
 
 # ── Running schedules ──────────────────────────────────────────
 
+def _is_damaged(s):
+    """Whether a row says something that no version of the app wrote. Such a row is never run, because it could mean anything.
+    Older versions wrote no phone."""
+    try:
+        geo.check_place(s["lat"], s["lon"])
+        good_time = datetime.strptime(s["time"], "%H:%M").strftime("%H:%M") == s["time"]
+        good_days = isinstance(s["days"], list) and all(day in DAYS for day in s["days"])
+        return not (good_time and good_days and isinstance(s["name"], str) and isinstance(s.get("phone"), (str, type(None)))
+                    and isinstance(s.get("enabled", True), bool))
+    except (Problem, KeyError, TypeError, ValueError):
+        return True
+
+
 def _is_due(s, at):
-    return s.get("time") == at.strftime("%H:%M") and DAYS[at.weekday()] in (s.get("days") or []) and s.get("enabled", True)
+    return s["time"] == at.strftime("%H:%M") and DAYS[at.weekday()] in s["days"] and s.get("enabled", True)
 
 
 def run_schedules(schedules, now):
@@ -440,9 +453,9 @@ def run_schedules(schedules, now):
     for s in schedules:
         if not _is_due(s, now):
             continue
-        name = f"The schedule \"{s.get('name')}\""
+        name = f"The schedule \"{s['name']}\""
         try:
-            ended = connection.location.set_location(s.get("lat"), s.get("lon"), phone=s.get("phone"))
+            ended = connection.location.set_location(s["lat"], s["lon"], phone=s.get("phone"))
             if ended:
                 connection.location.report(f"{name} ran, so the {ended} stopped.", "warning")
         except OtherPhone:
@@ -455,13 +468,10 @@ def tell_missed_schedules(schedules, last, now, why):
     """Tell about the schedules whose time passed between these two minutes. They do not run late."""
     missed = []
     for s in schedules:
-        try:
-            at = datetime.strptime(str(s.get("time")), "%H:%M").time()
-        except ValueError:
-            continue
+        at = datetime.strptime(s["time"], "%H:%M").time()
         days = (datetime.combine(last.date() + timedelta(n), at) for n in range((now.date() - last.date()).days + 1))
         if any(last < day < now and _is_due(s, day) for day in days):
-            missed.append(f"\"{s.get('name')}\" ({s['time']})")
+            missed.append(f"\"{s['name']}\" ({s['time']})")
     if missed:
         connection.location.report(f"Missed while {why}: " + ", ".join(missed) + ".", "warning")
 
@@ -472,6 +482,16 @@ class ScheduleWatch:
     def __init__(self):
         self._last = None           # the last minute that was looked at
         self._unreadable = False
+        self._damaged = set()       # what was said about rows that are still damaged
+
+    def _good(self, schedules):
+        """Those that can run. The others are named once, and once more if they were good in between."""
+        names = ["No name" if s.get("name") is None else s["name"] for s in schedules if _is_damaged(s)]
+        damaged = {f"The schedule \"{name}\" is damaged, so it does not run. Delete it and add it again." for name in names}
+        for text in sorted(damaged - self._damaged):
+            connection.location.report(text)
+        self._damaged = damaged
+        return [s for s in schedules if not _is_damaged(s)]
 
     def check(self, now):
         if self._last is None:
@@ -479,7 +499,7 @@ class ScheduleWatch:
         if now == self._last:
             return
         try:
-            schedules = storage.schedules.read()
+            schedules = self._good(storage.schedules.read())
         except StorageError as e:
             print(f"[!] {e}")
             if not self._unreadable:
@@ -495,7 +515,11 @@ class ScheduleWatch:
 def _schedule_loop():
     watch = ScheduleWatch()
     while True:
-        watch.check(datetime.now().replace(second=0, microsecond=0))
+        try:
+            watch.check(datetime.now().replace(second=0, microsecond=0))
+        except Exception as e:  # whatever it is, the next minute counts again
+            print(f"[!] The schedules of this minute failed: {e!r}")
+            connection.location.report("Something went wrong with your schedules, so one may not have run. The app goes on with the next ones.")
         time.sleep(30)
 
 

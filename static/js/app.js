@@ -724,8 +724,9 @@ function loadSaved() {
 
 function loadSchedules() {
     return loadList("schedule-list", "/api/schedules", "No schedules", s => ({
-        name: s.name, note: s.phone ? "iPhone " + shortId(s.phone) : "any iPhone",
-        detail: s.time + " " + dayNames(s.days || []), title: near(s),
+        name: s.name ?? "No name", title: near(s),
+        note: s.damaged ? "Damaged, so it does not run" : s.phone ? "iPhone " + shortId(s.phone) : "any iPhone",
+        detail: s.damaged ? "" : s.time + " " + dayNames(s.days),
         drop: async () => { await remove("/api/schedules/" + encodeURIComponent(s.id)); await loadSchedules(); },
     }));
 }
