@@ -165,6 +165,7 @@ class LocationService:
         self._route = None
         self._simulator = None
         self._bridge = None
+        self.silent = False         # the phone in use stopped answering, so this connection is of no more use
         self._phone = None          # the phone in use, or the last one
         self._known = {}            # every phone since the app was opened
         self._undo = None
@@ -180,7 +181,7 @@ class LocationService:
             if self._phone is None or phone != self._phone.udid:
                 self._newest = None  # what was asked for the other phone is not for this one
                 self._phone, self._undo, self._route = self._known.setdefault(phone, KnownPhone(phone)), None, None
-            self._simulator, self._bridge = simulator, bridge
+            self._simulator, self._bridge, self.silent = simulator, bridge, False
             place = self._phone.place
             away = place is not None and self._clock.now() - self._phone.heard >= AWAY_ALLOWED
             if away or self._phone.wants_reset:
@@ -195,8 +196,10 @@ class LocationService:
     def detach(self):
         """Send nothing more over this connection. A command that is still waiting finds out that the phone is gone."""
         with self._lock:
+            if self._move and self._move.kind != "hold":
+                self.report(f"The connection to the iPhone was interrupted, so the {self._move.kind} stopped.")
             self._end()
-            self._simulator = self._bridge = None
+            self._simulator, self._bridge, self.silent = None, None, False
 
     # ── Talking to the phone (only with the lock) ──────────
 
@@ -253,6 +256,9 @@ class LocationService:
             self._end()
             try:
                 yield
+            except PhoneError:
+                self.silent = not self._can_hold()  # otherwise holding it shows whether it answers
+                raise
             finally:
                 if self._move is None:
                     self._hold()
@@ -296,8 +302,9 @@ class LocationService:
                         misses += 1
                         if misses >= (HOLD_MISSES_ALLOWED if holding else MISSES_ALLOWED):
                             self._end()
+                            self.silent = True
                             if move.kind == "hold":
-                                self.report("The iPhone stopped answering. Press Warp to set the place again.", until_connected=True)
+                                self.report("The iPhone stopped answering. The app is connecting to it again.", until_connected=True)
                             else:
                                 self.report(f"The iPhone stopped answering, so the {move.kind} stopped.")
                             return
@@ -355,10 +362,13 @@ class LocationService:
 
     def _hold(self):
         """Keep the phone where it is: a movement that stays paused before its first step."""
-        if self._simulator and self._place and not self._phone.wants_reset:
+        if self._can_hold():
             move = Movement("hold")
             move.paused = True
             self._start(move, [(self._place, 0)])
+
+    def _can_hold(self):
+        return bool(self._simulator and self._place and not self._phone.wants_reset)
 
     def _drift(self):
         """A place close by. Real GPS is never quite still either."""
@@ -451,9 +461,11 @@ class LocationService:
     # ── What the screen shows ──────────────────────────────
 
     def report(self, text, type="error", until_connected=False):
-        """Tell the person about something that happened while they were not pressing anything."""
+        """Tell the person about something that happened while they were not pressing anything.
+        What keeps the phone from connecting is one problem at a time, so the newest takes the place of the last."""
         notice = {"id": next(self._notice_ids), "text": text, "type": type, "until_connected": until_connected}
-        self._notices = (*self._notices, notice)[-5:]
+        others = [n for n in self._notices if not (until_connected and n["until_connected"])]
+        self._notices = (*others, notice)[-5:]
 
     def status(self):
         """Never waits for the lock, so the page keeps answering while the phone is slow."""

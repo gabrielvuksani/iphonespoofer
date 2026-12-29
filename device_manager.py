@@ -14,7 +14,7 @@ from pymobiledevice3.services.dvt.instruments.dvt_provider import DvtProvider
 from pymobiledevice3.services.dvt.instruments.location_simulation import LocationSimulation
 
 import tunnel_service
-from errors import NoPhone
+from errors import NoPhone, PhoneError
 
 FAILED_LOOKS_ALLOWED = 2    # in a row, before a silent tunnel counts as gone
 
@@ -169,7 +169,7 @@ class DeviceManager:
         except Exception as e:
             print(f"[!] Could not connect: {e!r}")
             self.disconnect()
-            raise NoPhone("The iPhone was found but did not connect. Unlock it, check that Developer Mode is on, and try again.") from e
+            raise PhoneError("The iPhone was found but did not connect. Unlock it, check that Developer Mode is on, and press Connect.") from e
         self.tunnel = tunnel
         self.wanted = tunnel["udid"]
         print(f"[+] Connected over {tunnel['type'] or 'an unknown connection'}")

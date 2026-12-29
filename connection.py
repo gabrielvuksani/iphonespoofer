@@ -4,7 +4,7 @@ import threading
 
 import tunnel_service
 from device_manager import DeviceManager
-from errors import Problem, TunnelError
+from errors import PhoneError, Problem, TunnelError
 from location_service import LocationService
 
 LOOK_EVERY = 3  # seconds
@@ -55,17 +55,21 @@ class Connection:
     def _watch(self):
         try:
             self.connect(retries=5)
-        except TunnelError as e:
-            self.location.report(str(e), until_connected=True)
         except Problem as e:
-            print(f"[*] Not connected yet: {e}")
+            self._tell(e)
         finally:
             self._first_attempt = False
         while not self._closed.wait(LOOK_EVERY):
             self.check()
 
+    def _tell(self, problem):
+        """Nobody pressed anything, so a problem has to show by itself. That no phone is there is none."""
+        print(f"[*] Not connected: {problem}")
+        if isinstance(problem, (TunnelError, PhoneError)):
+            self.location.report(str(problem), until_connected=True)
+
     def check(self):
-        """Look once. The connection works only while the exact tunnel it uses is there."""
+        """Look once. The connection works only while the exact tunnel it uses is there and the phone answers."""
         if not self._lock.acquire(blocking=False):
             return
         try:
@@ -73,7 +77,7 @@ class Connection:
             if tunnels is None:
                 return
             if self.devices.tunnel:
-                if self.devices.tunnel in tunnels:
+                if self.devices.tunnel in tunnels and not self.location.silent:
                     return
                 self._let_go()
                 self._may_retry = True
@@ -82,7 +86,7 @@ class Connection:
             elif self._may_retry:
                 self._connect()
         except Problem as e:
-            print(f"[*] Could not reconnect: {e}")
+            self._tell(e)
         finally:
             self._lock.release()
 

@@ -1,6 +1,7 @@
 """Which phone is in use, and whether its connection still works."""
 
 import threading
+import time
 
 import pytest
 import requests
@@ -8,7 +9,7 @@ import requests
 import tunnel_service
 from conftest import Phone
 from connection import Connection
-from errors import NoPhone, Problem, TunnelError
+from errors import NoPhone, PhoneError, Problem, TunnelError
 
 USB = {"type": "USB", "address": "fd00::1", "port": 1}
 WIFI = {"type": "WiFi", "address": "fd00::2", "port": 2}
@@ -153,11 +154,95 @@ def test_it_tries_once_each_time_the_phone_returns(link):
     assert link.info()["connected"] and link.tries == 3
 
 
+def said(link):
+    return [n["text"] for n in link.location.status()["notices"]]
+
+
+def test_a_phone_that_is_there_but_refuses_at_the_start_is_shown(link, monkeypatch):
+    """Developer Mode is still off, as at the first use."""
+    link.seen, link.refuse = {"mine": [USB]}, {USB["address"]}
+    monkeypatch.setattr(link._closed, "wait", lambda seconds: True)
+    link._watch()
+    assert len(said(link)) == 1 and "Developer Mode" in said(link)[0]
+    link.refuse = set()
+    link.connect()
+    assert said(link) == [], "it is solved"
+
+
+def test_no_phone_at_all_is_no_problem(link, monkeypatch):
+    link.seen = {}
+    monkeypatch.setattr(link._closed, "wait", lambda seconds: True)
+    monkeypatch.setattr(time, "sleep", lambda seconds: None)
+    link._watch()
+    link.check()
+    assert said(link) == []
+
+
+def test_a_phone_that_refuses_when_it_comes_back_is_shown_once(link):
+    link.connect(udid="mine")
+    link.refuse = {USB["address"]}
+    for _ in range(3):
+        del link.seen["mine"]
+        link.check()
+        link.seen["mine"] = [USB]
+        for _ in range(3):
+            link.check()
+    assert len(said(link)) == 1 and "Developer Mode" in said(link)[0]
+    link.refuse = set()
+    link.connect()
+    assert said(link) == []
+
+
+def go_silent(link, clock):
+    """The phone stops answering, but the tunnel goes on listing it."""
+    phone = link.phones[USB["address"]]
+    phone.broken = True
+    clock.run(link.location, 20)
+
+
+def test_a_phone_that_stops_answering_is_connected_again(link, clock):
+    link.location._clock = clock
+    link.connect(udid="mine")
+    link.location.set_location(40, -74)
+    link.check()
+    assert link.tries == 1
+    go_silent(link, clock)
+    link.check()
+    assert link.tries == 2 and link.info()["connected"]
+    assert link.phones[USB["address"]].sent[0] == (40, -74), "it has its place back"
+    assert said(link) == []
+    link.check()
+    assert link.tries == 2
+
+
+def test_a_phone_that_stays_silent_is_tried_once_and_shown(link, clock):
+    link.location._clock = clock
+    link.connect(udid="mine")
+    link.location.start_route([{"lat": 40, "lng": -74}, {"lat": 41, "lng": -74}], 5, track=True)
+    link.refuse = {USB["address"]}
+    go_silent(link, clock)
+    for _ in range(5):
+        link.check()
+    assert link.tries == 2 and not link.info()["connected"]
+    assert "so the route stopped" in said(link)[0] and "Developer Mode" in said(link)[1] and len(said(link)) == 2
+
+
+def test_a_reset_that_got_no_answer_is_finished_by_connecting_again(link):
+    link.connect(udid="mine")
+    link.location.set_location(40, -74)
+    link.phones[USB["address"]].broken = True
+    with pytest.raises(PhoneError):
+        link.location.clear_location()
+    link.check()
+    again = link.phones[USB["address"]]
+    assert again.sent == [] and again.cleared == 1 and link.location.status()["real"]
+
+
 def test_after_a_failed_switch_nothing_is_connected(link):
     link.connect(udid="mine")
     link.location.set_location(40, -74)
     link.refuse.add(YOURS["address"])
-    with pytest.raises(NoPhone, match="Developer Mode"):
+    with pytest.raises(PhoneError, match="Developer Mode"):
         link.connect(udid="yours", retries=1)
     old = link.phones[USB["address"]]
     count = len(old.sent)

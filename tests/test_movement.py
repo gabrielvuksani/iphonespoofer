@@ -553,7 +553,54 @@ def test_a_place_that_can_no_longer_be_held_says_so(service, phone, clock):
     clock.run(service, 10)
     assert service.status()["notices"] == []
     clock.run(service, 10)
-    assert "Press Warp" in service.status()["notices"][-1]["text"]
+    assert "connecting to it again" in service.status()["notices"][-1]["text"]
+    assert service.silent
+
+
+@pytest.mark.parametrize("kind, paused", [("route", False), ("route", True), ("wander", False), ("joystick", False)])
+def test_a_movement_that_ends_with_the_connection_says_so(service, bridge, clock, kind, paused):
+    service.set_location(*HOME)
+    STARTS[kind](service)
+    if paused:
+        service.pause_route(True)
+    clock.run(service, 3)
+    service.detach()
+    said = f"The connection to the iPhone was interrupted, so the {kind} stopped."
+    assert [n["text"] for n in service.status()["notices"]] == [said]
+    service.attach(Phone(), bridge, "mine")
+    assert [n["text"] for n in service.status()["notices"]] == [said], "it still has to be read"
+
+
+def test_nothing_is_said_when_nothing_was_moving(service, bridge):
+    service.set_location(*HOME)
+    service.detach()
+    service.attach(Phone(), bridge, "mine")
+    assert service.status()["notices"] == []
+
+
+def test_a_phone_that_only_missed_a_command_is_left_connected(service, phone):
+    """While it is held, that shows whether it still answers."""
+    service.set_location(*HOME)
+    phone.broken = True
+    with pytest.raises(PhoneError):
+        service.set_location(*PARIS)
+    assert not service.silent
+
+
+def test_a_missed_command_counts_when_nothing_else_would_notice(service, phone, bridge):
+    """Nothing is held before the first place, or after a Reset, so nobody would ever ask the phone again."""
+    phone.broken = True
+    with pytest.raises(PhoneError):
+        service.set_location(*HOME)
+    assert service.silent
+    service.attach(phone, bridge, "mine")
+    assert not service.silent
+    phone.broken = False
+    service.set_location(*HOME)
+    phone.broken = True
+    with pytest.raises(PhoneError):
+        service.clear_location()
+    assert service.silent
 
 
 def test_an_undo_with_nothing_to_undo_leaves_a_route_running(service):
