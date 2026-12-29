@@ -27,6 +27,9 @@ const MAP_STYLES = {
 };
 const MAP_CREDIT = '<a href="https://openfreemap.org">OpenFreeMap</a> &copy; <a href="https://www.openmaptiles.org/">OpenMapTiles</a> Data from <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>';
 
+// What the road service asks to be shown.
+const ROAD_CREDIT = 'Roads by <a href="https://project-osrm.org">OSRM</a>, <a href="https://www.openstreetmap.org/fixthemap">fix the map</a>';
+
 const POPULAR = [
     { name: "Times Square, NYC", lat: 40.7580, lon: -73.9855 },
     { name: "Eiffel Tower, Paris", lat: 48.8584, lon: 2.2945 },
@@ -66,6 +69,7 @@ function choose(buttons, chosen) {
 function toast(message, type = "success") {
     const el = element("div", "toast " + type, message);
     $("toasts").appendChild(el);
+    el.scrollIntoView({ block: "nearest" }); // there can be many that nobody has closed yet
     setTimeout(() => { el.classList.add("out"); setTimeout(() => el.remove(), 300); }, type === "success" ? 3000 : 6000);
 }
 
@@ -354,6 +358,7 @@ function closeDeviceMenu() {
 function startMap() {
     // Its own keys would move the map while the same keys steer the phone.
     map = L.map("map", { zoomControl: false, maxZoom: 19, worldCopyJump: true, keyboard: false }).setView(NEW_YORK, 13);
+    map.attributionControl.addAttribution(ROAD_CREDIT);
     routeLayer = L.layerGroup().addTo(map);
     showMap(!lightTheme);
     map.on("click", e => {

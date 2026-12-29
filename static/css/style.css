@@ -876,8 +876,11 @@ kbd {
     gap: 5px; pointer-events: none;
     width: max-content; max-width: calc(100vw - 2 * var(--panel-w) - 40px);
 }
+/* Many can wait here to be closed. They scroll, above the buttons of the map. */
+#toasts:has(> :nth-child(5)) { max-height: calc(100vh - var(--topbar-h) - 180px); overflow-y: auto; }
 
 .toast {
+    flex-shrink: 0;
     padding: 7px 16px;
     background: var(--surface-solid);
     border: 1px solid var(--border);
