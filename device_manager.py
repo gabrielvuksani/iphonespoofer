@@ -56,8 +56,18 @@ class Simulator(LocationSimulation):
         """The library asks for no answer here, so over a dead link it would look done. The phone does answer when
         asked to open a channel, and it gets everything on this connection in order. So its answer means it got the clear."""
         await super().clear()
-        with contextlib.suppress(DTXNsError):  # no is an answer too
-            await self.dtx.open_channel(DeviceInfoService)
+        try:
+            answer = await self.dtx.open_channel(DeviceInfoService)
+        except DTXNsError:
+            return  # no is an answer too
+        self._closing = asyncio.create_task(self._close(answer))  # kept, or Python may drop it halfway
+
+    @staticmethod
+    async def _close(channel):
+        """Nobody waits for this. The clear has already arrived, whatever happens here."""
+        with contextlib.suppress(Exception):
+            async with channel:
+                pass
 
 
 class DeviceManager:

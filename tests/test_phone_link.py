@@ -2,6 +2,7 @@
 
 import asyncio
 import socket
+import time
 import types
 
 import pytest
@@ -53,6 +54,10 @@ class Link:
 
         self.bridge.run(stop_listening())
 
+    def open_channels(self):
+        """On this side and on the phone's."""
+        return len(self.app._channels), len(self.phone._channels)
+
     def close(self):
         async def both():
             for end in (self.app, self.phone):
@@ -76,6 +81,47 @@ def test_a_reset_the_phone_got_works(link, bridge, clock):
         service.set_location(1, 2)
         service.clear_location()
         assert link.heard[-1] == "clear" and service.get_current() is None
+    service.detach()
+
+
+def within(seconds, done):
+    give_up = time.monotonic() + seconds
+    while not done() and time.monotonic() < give_up:
+        time.sleep(0.01)
+    return done()
+
+
+def test_a_reset_leaves_no_channel_open(link, bridge, clock):
+    link.phone.register_service(DeviceInfoService)
+    service = LocationService(clock)
+    service.attach(link.simulator, bridge, "mine")
+    before = link.open_channels()
+    for _ in range(5):
+        service.set_location(1, 2)
+        service.clear_location()
+    assert within(2, lambda: link.open_channels() == before), link.open_channels()
+    service.detach()
+
+
+@pytest.mark.parametrize("trouble", ["an error", "no answer"])
+def test_trouble_with_closing_does_not_undo_a_reset_that_arrived(link, bridge, clock, monkeypatch, trouble):
+    """By then the phone has confirmed it, so nobody may hear that it failed, or wait for it."""
+    asked = []
+
+    async def close(channel):
+        asked.append(channel)
+        if trouble == "an error":
+            raise OSError("the cable came out")
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(link.app, "cancel_channel", close)
+    service = LocationService(clock)
+    service.attach(link.simulator, bridge, "mine")
+    service.set_location(1, 2)
+    began = time.monotonic()
+    service.clear_location()
+    assert time.monotonic() - began < 0.5 and service.get_current() is None
+    assert within(1, lambda: len(asked) == 1)
     service.detach()
 
 
