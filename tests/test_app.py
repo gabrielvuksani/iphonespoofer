@@ -145,12 +145,10 @@ def test_any_name_can_be_deleted_and_only_that_one(client, address, more):
         assert [item["name"] for item in client.get(address).json] == left
 
 
-def test_the_profile_that_loads_is_the_one_that_was_picked(connected, phone):
-    for lat, name in enumerate(NAMES):
-        connected.post("/api/profiles", json={"name": name, "lat": lat, "lon": 0, "speed": 5, "route_mode": "once"})
-    for lat, name in enumerate(NAMES):
-        assert connected.post("/api/profiles/load", json={"name": name}).json["name"] == name
-        assert connected.get("/api/status").json["location"]["lat"] == lat
+def test_a_profile_is_never_loaded_by_its_name(connected, phone):
+    """By then the name can stand for another place than the row on the page."""
+    connected.post("/api/profiles", json={"name": "Office", "lat": 1, "lon": 2, "speed": 5, "route_mode": "once"})
+    assert connected.post("/api/profiles/load", json={"name": "Office"}).status_code == 404 and phone.sent == []
 
 
 def test_the_category_of_a_place_saved_earlier_stays_in_the_file(client):
@@ -203,8 +201,6 @@ def test_every_way_in_refuses_a_wrong_place(connected, phone, lat, lon):
 
 
 def test_a_wrong_place_saved_earlier_never_reaches_the_phone(connected, phone):
-    storage.profiles.save({"name": "Old", "lat": 91, "lon": -45})
-    assert connected.post("/api/profiles/load", json={"name": "Old"}).status_code == 400
     storage.schedules.save({"id": "1", "name": "Old", "lat": 91, "lon": 0, "time": "08:00", "days": ["mon"]})
     run_schedules(datetime(2026, 12, 28, 8, 0))
     assert phone.sent == []
@@ -257,18 +253,10 @@ def test_undo(connected):
 
 # ── Profiles, schedules and routes ─────────────────────────────
 
-def test_loading_a_profile_moves_the_phone_and_returns_its_settings(connected, phone):
-    connected.post("/api/profiles", json={"name": "Bike/fast", "lat": 5, "lon": 6, "speed": 40, "route_mode": "pingpong"})
-    connected.post("/api/route/start", json={"waypoints": [{"lat": 1, "lng": 1}, {"lat": 2, "lng": 1}], "speed": 5})
-    loaded = connected.post("/api/profiles/load", json={"name": "Bike/fast"}).json
-    assert (loaded["speed"], loaded["route_mode"]) == (40, "pingpong")
-    state = connected.get("/api/status").json
-    assert state["location"] == {"lat": 5, "lon": 6} and state["moving"] is None
-
-
 def test_a_profile_can_hold_only_settings(client):
-    assert client.post("/api/profiles", json={"name": "Fast", "lat": None, "lon": None, "speed": 40, "route_mode": "once"}).status_code == 200
-    assert client.post("/api/profiles/load", json={"name": "Fast"}).json["speed"] == 40
+    fast = {"name": "Fast", "lat": None, "lon": None, "speed": 40, "route_mode": "once"}
+    assert client.post("/api/profiles", json=fast).status_code == 200
+    assert {key: client.get("/api/profiles").json[0][key] for key in fast} == fast
 
 
 @pytest.mark.parametrize("days", [[], None, "mon", ["someday"]])
@@ -318,7 +306,7 @@ MOVES = {
     "/api/location/set": {"lat": 1, "lon": 2}, "/api/location/undo": {}, "/api/location/clear": {},
     "/api/joystick/move": {"direction": "n", "speed": 5, "press": "1"}, "/api/route/resume": {}, "/api/route/pause": {},
     "/api/route/start": {"waypoints": [{"lat": 1, "lng": 2}, {"lat": 3, "lng": 4}], "speed": 5},
-    "/api/wander/start": {"lat": 1, "lon": 2, "radius": 100, "speed": 5}, "/api/profiles/load": {"name": "Home"},
+    "/api/wander/start": {"lat": 1, "lon": 2, "radius": 100, "speed": 5},
 }
 
 
@@ -326,7 +314,6 @@ MOVES = {
 @pytest.mark.parametrize("shown", ["yours", None, 7])
 def test_whatever_moves_a_phone_names_the_one_on_the_page(connected, phone, address, shown):
     """Another page can have switched phones, or one was connected since."""
-    connected.post("/api/profiles", json={"name": "Home", "lat": 1, "lon": 2, "speed": 5, "route_mode": "once"})
     said = connected.post(address, json={**MOVES[address], "phone": shown})
     assert said.status_code == 412 and "Nothing was changed" in said.json["error"]
     assert phone.sent == [] and phone.cleared == 0

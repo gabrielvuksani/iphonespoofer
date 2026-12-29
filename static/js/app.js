@@ -573,10 +573,10 @@ function arrived(place) {
     showPlaces();
 }
 
-async function warp(place) {
-    const { warning } = await command("/api/location/set", place);
-    arrived(place);
-    toast("Location set: " + short(place));
+async function warp({ lat, lon }, done = "Location set: " + short({ lat, lon })) {
+    const { warning } = await command("/api/location/set", { lat, lon });
+    arrived({ lat, lon });
+    toast(done);
     if (warning) toast(warning, "warning");
     loadRecent();
 }
@@ -742,14 +742,13 @@ function loadProfiles() {
         name: p.name, detail: near(p),
         // All that is on the page happens at once, so a slow answer cannot undo what someone does next.
         pick: () => attempt(async () => {
+            const loaded = 'Profile "' + p.name + '" loaded', hasPlace = p.lat != null || p.lon != null;
+            if (hasPlace && !isPlace(p)) throw new Error("That place is not on the map");
             useSettings(p.speed, p.route_mode);
-            if (isPlace(p)) {
-                pick(p.lat, p.lon);
-                map.flyTo([p.lat, p.lon], 15);
-            }
-            await command("/api/profiles/load", { name: p.name });
-            if (isPlace(p)) arrived(p);
-            toast('Profile "' + p.name + '" loaded');
+            if (!hasPlace) return toast(loaded);
+            pick(p.lat, p.lon);
+            map.flyTo([p.lat, p.lon], 15);
+            await warp(p, loaded);
         }),
         drop: async () => { await remove("/api/profiles", { name: p.name }); await loadProfiles(); },
     }));

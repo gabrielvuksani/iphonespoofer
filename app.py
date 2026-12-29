@@ -392,18 +392,6 @@ def api_profiles_save():
     return jsonify({})
 
 
-@app.route("/api/profiles/load", methods=["POST"])
-def api_profiles_load():
-    data = _body()
-    name = data.get("name")
-    profile = next((p for p in storage.profiles.read() if p.get("name") == name), None)
-    if profile is None:
-        raise Problem("That profile is not there any more.")
-    if profile.get("lat") is not None or profile.get("lon") is not None:
-        connection.location.set_location(profile.get("lat"), profile.get("lon"), phone=_phone(data))
-    return jsonify(profile)
-
-
 @app.route("/api/profiles", methods=["DELETE"])
 def api_profiles_delete():
     storage.profiles.delete(_body().get("name"))
