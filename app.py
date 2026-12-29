@@ -16,7 +16,7 @@ import gpx
 import outside
 import storage
 from connection import Connection
-from errors import Problem, StorageError
+from errors import OtherPhone, Problem, StorageError
 from location_service import ROUTE_MODES
 
 PORT = 8080
@@ -62,6 +62,12 @@ def _place(data):
     return {"lat": lat, "lon": lon}
 
 
+def _phone(data):
+    """The phone the page showed. That it showed none is no permission to move one."""
+    phone = data.get("phone")
+    return phone if isinstance(phone, str) else ""
+
+
 def _mode(value):
     if value not in ROUTE_MODES:
         raise Problem("Pick how the route repeats.")
@@ -84,7 +90,8 @@ def index():
 @app.route("/api/status")
 def api_status():
     """Everything the page shows that can change by itself."""
-    return jsonify({"phone": connection.info(), **connection.location.status()})
+    about = connection.location.status()  # first, so the page never names a newer phone than it shows
+    return jsonify({"phone": connection.info(), **about})
 
 
 @app.route("/api/devices")
@@ -120,8 +127,9 @@ def api_default_location():
 
 @app.route("/api/location/set", methods=["POST"])
 def api_set_location():
-    place = _place(_body())
-    connection.location.set_location(place["lat"], place["lon"])
+    data = _body()
+    place = _place(data)
+    connection.location.set_location(place["lat"], place["lon"], phone=_phone(data))
     try:
         storage.history.save({**place, "ts": time.time()}, first=True, limit=100)
     except StorageError as e:
@@ -132,13 +140,13 @@ def api_set_location():
 
 @app.route("/api/location/undo", methods=["POST"])
 def api_undo():
-    connection.location.undo()
+    connection.location.undo(phone=_phone(_body()))
     return jsonify({})
 
 
 @app.route("/api/location/clear", methods=["POST"])
 def api_clear_location():
-    connection.location.clear_location()
+    connection.location.clear_location(phone=_phone(_body()))
     return jsonify({})
 
 
@@ -147,13 +155,20 @@ def api_clear_location():
 @app.route("/api/joystick/move", methods=["POST"])
 def api_joystick_move():
     data = _body()
-    connection.location.start_joystick(data.get("direction"), data.get("speed"))
+    connection.location.start_joystick(data.get("direction"), data.get("speed"), press=data.get("press"),
+                                       phone=_phone(data))
+    return jsonify({})
+
+
+@app.route("/api/joystick/hold", methods=["POST"])
+def api_joystick_hold():
+    connection.location.keep_steering(_body().get("press"))
     return jsonify({})
 
 
 @app.route("/api/joystick/stop", methods=["POST"])
 def api_joystick_stop():
-    connection.location.stop("joystick")
+    connection.location.stop("joystick", press=_body().get("press"))
     return jsonify({})
 
 
@@ -228,7 +243,7 @@ def api_route_start():
     data = _body()
     return jsonify(connection.location.start_route(
         data.get("waypoints"), data.get("speed"), mode=data.get("mode", "once"),
-        vary_speed=bool(data.get("randomize_speed")), track=bool(data.get("track")),
+        vary_speed=bool(data.get("randomize_speed")), track=bool(data.get("track")), phone=_phone(data),
     ))
 
 
@@ -240,13 +255,13 @@ def api_route_stop():
 
 @app.route("/api/route/pause", methods=["POST"])
 def api_route_pause():
-    connection.location.pause_route(True)
+    connection.location.pause_route(True, phone=_phone(_body()))
     return jsonify({})
 
 
 @app.route("/api/route/resume", methods=["POST"])
 def api_route_resume():
-    connection.location.pause_route(False)
+    connection.location.pause_route(False, phone=_phone(_body()))
     return jsonify({})
 
 
@@ -263,7 +278,8 @@ def api_route_circular():
 @app.route("/api/wander/start", methods=["POST"])
 def api_wander_start():
     data = _body()
-    connection.location.start_wander(data.get("lat"), data.get("lon"), data.get("radius"), data.get("speed"))
+    connection.location.start_wander(data.get("lat"), data.get("lon"), data.get("radius"), data.get("speed"),
+                                     phone=_phone(data))
     return jsonify({})
 
 
@@ -377,12 +393,13 @@ def api_profiles_save():
 
 @app.route("/api/profiles/load", methods=["POST"])
 def api_profiles_load():
-    name = _body().get("name")
+    data = _body()
+    name = data.get("name")
     profile = next((p for p in storage.profiles.read() if p.get("name") == name), None)
     if profile is None:
         raise Problem("That profile is not there any more.")
     if profile.get("lat") is not None or profile.get("lon") is not None:
-        connection.location.set_location(profile.get("lat"), profile.get("lon"))
+        connection.location.set_location(profile.get("lat"), profile.get("lon"), phone=_phone(data))
     return jsonify(profile)
 
 
@@ -399,7 +416,7 @@ def api_schedules_list():
 
 @app.route("/api/schedules", methods=["POST"])
 def api_schedules_create():
-    """It moves the phone that is connected now. Made without one, it moves whichever is in use when its time comes."""
+    """It moves the phone the form showed. When that said any iPhone, it moves whichever is in use when its time comes."""
     data = _body()
     name, place = _name(data), _place(data)
     try:
@@ -410,8 +427,10 @@ def api_schedules_create():
     days = [day for day in DAYS if isinstance(chosen, list) and day in chosen]
     if not days:
         raise Problem("Pick a day.")
+    if "phone" not in data or not isinstance(data["phone"], (str, type(None))):
+        raise Problem("Say which iPhone it is for.")
     storage.schedules.save({"id": uuid.uuid4().hex, "name": name, **place, "time": at, "days": days,
-                            "phone": connection.info()["udid"]})
+                            "phone": data["phone"]})
     return jsonify({})
 
 
@@ -434,6 +453,8 @@ def run_schedules(now):
             continue
         try:
             connection.location.set_location(s.get("lat"), s.get("lon"), phone=s.get("phone"))
+        except OtherPhone:
+            connection.location.report(f"The schedule \"{s.get('name')}\" did not run. It is for another iPhone.")
         except Problem as e:
             connection.location.report(f"The schedule \"{s.get('name')}\" did not run. {e}")
 

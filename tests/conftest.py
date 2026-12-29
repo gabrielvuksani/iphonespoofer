@@ -75,6 +75,7 @@ class Clock:
         self.time = 1000.0
         self._changed = threading.Condition()
         self._waiting = {}
+        self.page = lambda: None    # what an open page does all the time
 
     def now(self):
         return self.time
@@ -105,6 +106,7 @@ class Clock:
         end = self.time + seconds
         while True:
             self.settle(service)
+            self.page()
             due = self._next()
             with self._changed:
                 self.time = end if due is None or due > end else due

@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 import requests
+from flask.testing import FlaskClient
 
 import app
 import geo
@@ -19,14 +20,28 @@ import outside
 import storage
 import tunnel_service
 from conftest import Phone
-from errors import Problem
+from errors import OtherPhone
 
 ROOT = Path(__file__).resolve().parent.parent
 OWN = {"Host": "127.0.0.1:8080"}
 
 
+class Page(FlaskClient):
+    """Like the page, it says with everything it sends which phone it shows."""
+
+    shows = None
+
+    def post(self, address, json=None, **more):
+        if isinstance(json, dict) and not address.startswith("/api/schedules"):
+            json = {"phone": self.shows, **json}
+        elif json is None and not more:
+            json = {"phone": self.shows}
+        return super().post(address, json=json, **more)
+
+
 @pytest.fixture
-def client():
+def client(monkeypatch):
+    monkeypatch.setattr(app.app, "test_client_class", Page)
     return app.app.test_client()
 
 
@@ -37,6 +52,7 @@ def connected(client, phone, bridge, monkeypatch):
     monkeypatch.setattr(app.connection, "location", location)
     monkeypatch.setattr(location_service, "find_roads", lambda points: points)
     location.attach(phone, bridge, "mine")
+    client.shows = "mine"
     yield client
     location.detach()
 
@@ -92,7 +108,7 @@ def test_saved_things_do_not_need_a_phone(client):
     saved = {
         "/api/saved": {"name": "Home", "lat": 1, "lon": 2},
         "/api/profiles": {"name": "Bike", "lat": 1, "lon": 2, "speed": 22, "route_mode": "loop"},
-        "/api/schedules": {"name": "Work", "lat": 1, "lon": 2, "time": "08:00", "days": ["mon"]},
+        "/api/schedules": {"name": "Work", "lat": 1, "lon": 2, "time": "08:00", "days": ["mon"], "phone": None},
         "/api/routes": {"name": "Park", "waypoints": [{"lat": 1, "lng": 2}, {"lat": 3, "lng": 4}], "speed": 9, "mode": "loop",
                         "distance_km": 1.5, "track": True},
     }
@@ -169,7 +185,7 @@ def test_every_way_in_refuses_a_wrong_place(connected, phone, lat, lon):
         "/api/route/start": {"waypoints": [{"lat": 0, "lng": 0}, point], "speed": 5},
         "/api/saved": {"name": "x", "lat": lat, "lon": lon},
         "/api/profiles": {"name": "x", "lat": lat, "lon": lon, "speed": 5, "route_mode": "once"},
-        "/api/schedules": {"name": "x", "lat": lat, "lon": lon, "time": "08:00", "days": ["mon"]},
+        "/api/schedules": {"name": "x", "lat": lat, "lon": lon, "time": "08:00", "days": ["mon"], "phone": None},
         "/api/routes": {"name": "x", "waypoints": [{"lat": 0, "lng": 0}, point], "speed": 5, "mode": "once"},
         "/api/gpx/export": {"waypoints": [point]},
     }.items():
@@ -249,17 +265,17 @@ def test_a_profile_can_hold_only_settings(client):
 
 @pytest.mark.parametrize("days", [[], None, "mon", ["someday"]])
 def test_a_schedule_needs_a_day(client, days):
-    answer = client.post("/api/schedules", json={"name": "x", "lat": 1, "lon": 2, "time": "08:00", "days": days})
+    answer = client.post("/api/schedules", json={"name": "x", "lat": 1, "lon": 2, "time": "08:00", "days": days, "phone": None})
     assert answer.status_code == 400 and answer.json["error"] == "Pick a day."
 
 
 @pytest.mark.parametrize("time_text", ["", None, "25:00", "8"])
 def test_a_schedule_needs_a_time(client, time_text):
-    assert client.post("/api/schedules", json={"name": "x", "lat": 1, "lon": 2, "time": time_text, "days": ["mon"]}).status_code == 400
+    assert client.post("/api/schedules", json={"name": "x", "lat": 1, "lon": 2, "time": time_text, "days": ["mon"], "phone": None}).status_code == 400
 
 
 def test_a_schedule_runs_only_on_its_day_and_ends_a_route(connected, phone):
-    connected.post("/api/schedules", json={"name": "Work", "lat": 10, "lon": 20, "time": "08:00", "days": ["mon"]})
+    connected.post("/api/schedules", json={**AT_8, "phone": None})
     connected.post("/api/route/start", json={"waypoints": [{"lat": 1, "lng": 1}, {"lat": 2, "lng": 1}], "speed": 5})
     monday, tuesday = datetime(2026, 12, 28, 8, 0), datetime(2026, 12, 29, 8, 0)
     app.run_schedules(tuesday)
@@ -271,14 +287,14 @@ def test_a_schedule_runs_only_on_its_day_and_ends_a_route(connected, phone):
 
 
 MONDAY_8 = datetime(2026, 12, 28, 8, 0)
-AT_8 = {"name": "Work", "lat": 10, "lon": 20, "time": "08:00", "days": ["mon"]}
+AT_8 = {"name": "Work", "lat": 10, "lon": 20, "time": "08:00", "days": ["mon"]}      # and a phone
 
 
 @pytest.fixture
 def in_use(connected, monkeypatch):
     """Says which phone is connected, and connects another stand-in when told."""
     def use(udid, phone=None):
-        monkeypatch.setattr(app.connection.devices, "tunnel", {"udid": udid, "type": "USB"} if udid else None)
+        connected.shows = udid
         if phone:
             app.connection.location.attach(phone, app.connection.devices.bridge, udid)
 
@@ -290,8 +306,27 @@ def notices(client):
     return [n["text"] for n in client.get("/api/status").json["notices"]]
 
 
+MOVES = {
+    "/api/location/set": {"lat": 1, "lon": 2}, "/api/location/undo": {}, "/api/location/clear": {},
+    "/api/joystick/move": {"direction": "n", "speed": 5, "press": "1"}, "/api/route/resume": {},
+    "/api/route/start": {"waypoints": [{"lat": 1, "lng": 2}, {"lat": 3, "lng": 4}], "speed": 5},
+    "/api/wander/start": {"lat": 1, "lon": 2, "radius": 100, "speed": 5}, "/api/profiles/load": {"name": "Home"},
+}
+
+
+@pytest.mark.parametrize("address", MOVES)
+@pytest.mark.parametrize("shown", ["yours", None, 7])
+def test_whatever_moves_a_phone_names_the_one_on_the_page(connected, phone, address, shown):
+    """Another page can have switched phones, or one was connected since."""
+    connected.post("/api/profiles", json={"name": "Home", "lat": 1, "lon": 2, "speed": 5, "route_mode": "once"})
+    said = connected.post(address, json={**MOVES[address], "phone": shown})
+    assert said.status_code == 412 and "Nothing was changed" in said.json["error"]
+    assert phone.sent == [] and phone.cleared == 0
+    assert connected.get("/api/history").json == []
+
+
 def test_a_schedule_only_moves_the_phone_it_was_made_for(connected, phone, in_use):
-    connected.post("/api/schedules", json=AT_8)
+    connected.post("/api/schedules", json={**AT_8, "phone": "mine"})
     assert connected.get("/api/schedules").json[0]["phone"] == "mine"
     yours = Phone()
     in_use("yours", yours)
@@ -306,30 +341,39 @@ def test_a_schedule_only_moves_the_phone_it_was_made_for(connected, phone, in_us
     assert phone.sent[0] == (10, 20)
 
 
+def test_a_schedule_is_for_the_phone_its_form_showed(connected, in_use):
+    """Whichever one is connected by the time it is saved."""
+    in_use("yours", Phone())
+    connected.post("/api/schedules", json={**AT_8, "phone": "mine"})
+    connected.post("/api/schedules", json={**AT_8, "phone": None})
+    assert [s["phone"] for s in connected.get("/api/schedules").json] == ["mine", None]
+    assert connected.post("/api/schedules", json={**AT_8, "phone": 7}).status_code == 400
+    assert connected.post("/api/schedules", json=AT_8).status_code == 400, "it has to be said, also when it is any iPhone"
+
+
 def test_a_phone_switched_at_the_last_moment_is_not_moved(connected, in_use, monkeypatch):
     """The phone is switched between the first look and the move."""
     location, yours = app.connection.location, Phone()
     real = location._arrive
 
-    def switch_first(kind):
+    def switch_first(kind, phone):
         monkeypatch.setattr(location, "_arrive", real)
+        move = real(kind, phone)
         in_use("yours", yours)
-        return real(kind)
+        return move
 
     monkeypatch.setattr(location, "_arrive", switch_first)
-    with pytest.raises(Problem, match="another iPhone"):
+    with pytest.raises(OtherPhone):
         location.set_location(10, 20, phone="mine")
     assert yours.sent == []
 
 
-@pytest.mark.parametrize("made", ["with no phone connected", "by an older version"])
+@pytest.mark.parametrize("made", ["for any iPhone", "by an older version"])
 def test_a_schedule_without_a_phone_follows_the_one_in_use(connected, in_use, made):
     if made == "by an older version":
         storage.schedules.save({"id": "1", **AT_8})
     else:
-        in_use(None)
-        connected.post("/api/schedules", json=AT_8)
-        assert connected.get("/api/schedules").json[0]["phone"] is None
+        connected.post("/api/schedules", json={**AT_8, "phone": None})
     yours = Phone()
     in_use("yours", yours)
     app.run_schedules(MONDAY_8)
@@ -338,7 +382,7 @@ def test_a_schedule_without_a_phone_follows_the_one_in_use(connected, in_use, ma
 
 def test_two_schedules_that_do_not_run_are_both_told(connected, in_use):
     for name in ("Work", "Gym"):
-        connected.post("/api/schedules", json={**AT_8, "name": name})
+        connected.post("/api/schedules", json={**AT_8, "name": name, "phone": "mine"})
     in_use("yours", Phone())
     app.run_schedules(MONDAY_8)
     assert len(notices(connected)) == 2
@@ -356,7 +400,7 @@ def test_two_schedules_that_do_not_run_are_both_told(connected, in_use):
 ])
 def test_a_schedule_missed_while_asleep_is_told_and_does_not_run_late(connected, phone, last, now, missed):
     for name, at in (("Work", "08:00"), ("Lunch", "11:30")):
-        connected.post("/api/schedules", json={**AT_8, "name": name, "time": at})
+        connected.post("/api/schedules", json={**AT_8, "name": name, "time": at, "phone": None})
     storage.schedules.save({"id": "off", **AT_8, "name": "Off", "enabled": False})
     app.tell_missed_schedules(datetime(2026, 12, *last), datetime(2026, 12, *now))
     said = notices(connected)

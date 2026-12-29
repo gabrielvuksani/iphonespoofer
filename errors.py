@@ -14,6 +14,15 @@ class NoPhone(Problem):
         super().__init__(text)
 
 
+class OtherPhone(Problem):
+    """A command for one iPhone arrived while another was in use."""
+
+    status = 412
+
+    def __init__(self):
+        super().__init__("The iPhone in use is another one now. Nothing was changed. Look at the top right, then try again.")
+
+
 class PhoneError(Problem):
     status = 502
 

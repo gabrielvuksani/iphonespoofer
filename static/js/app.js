@@ -87,8 +87,6 @@ function showNotices(notices) {
 
 /** Talk to the app. Throws, in words for the person, unless it said yes. */
 async function request(method, path, body) {
-    const changes = method !== "GET";
-    if (changes) statusTurn++;
     const options = { method };
     if (body instanceof Blob) options.body = body;
     else if (body) { options.body = JSON.stringify(body); options.headers = { "Content-Type": "application/json" }; }
@@ -97,21 +95,27 @@ async function request(method, path, body) {
         answer = await fetch(path, options);
     } catch (e) {
         throw new Error("The app is not answering. Close it and open it again.");
-    } finally {
-        if (changes) statusTurn++;
     }
     if (answer.headers.get("Content-Type")?.startsWith("application/gpx")) return answer.blob();
     const data = await answer.json().catch(() => ({}));
     if (!answer.ok) {
         const error = new Error(data.error || "Something went wrong. Try again.");
+        error.answered = true;
         error.skipped = answer.status === 409; // something newer took over, so there is nothing to tell
         throw error;
     }
     return data;
 }
+/** A request that changes something, so a status that was asked for before is out of date. */
+async function change(method, path, body) {
+    statusTurn++;
+    try { return await request(method, path, body); } finally { statusTurn++; }
+}
 const get = path => request("GET", path);
-const post = (path, body) => request("POST", path, body);
-const remove = (path, body) => request("DELETE", path, body);
+const post = (path, body) => change("POST", path, body);
+const remove = (path, body) => change("DELETE", path, body);
+/** A command that moves a phone says which one this page shows, so another one is never moved instead. */
+const command = (path, body, phone = shown?.target ?? null) => post(path, { ...body, phone });
 
 /** Do what someone asked for, and say so if it did not work. */
 async function attempt(action) {
@@ -141,8 +145,8 @@ document.addEventListener("DOMContentLoaded", () => {
     });
     onClick("btn-route-start", startRoute);
     onClick("btn-route-stop", async () => { await stopRoute(); toast("Route stopped"); });
-    onClick("btn-route-pause", () => post("/api/route/pause"));
-    onClick("btn-route-resume", () => post("/api/route/resume"));
+    onClick("btn-route-pause", () => command("/api/route/pause"));
+    onClick("btn-route-resume", () => command("/api/route/resume"));
     onClick("btn-route-clear", async () => { await stopRoute(); setRoute([]); });
     onClick("btn-route-add", () => { const { lat, lon } = chosenPlace(); addPoint(lat, lon); });
     onClick("btn-route-save", saveRoute);
@@ -186,7 +190,7 @@ document.addEventListener("DOMContentLoaded", () => {
     });
 
     setUpForm("save", "btn-save", chosenPlace, savePlace);
-    setUpForm("schedule", "btn-schedule-add", chosenPlace, saveSchedule);
+    setUpForm("schedule", "btn-schedule-add", schedulePlace, saveSchedule);
     setUpForm("profile", "btn-profile-save", () => { const place = typedPlace(); return isPlace(place) ? place : null; }, saveProfile);
     setUpPanels();
     setUpSearch();
@@ -524,7 +528,7 @@ function arrived(place) {
 }
 
 async function warp(place) {
-    const { warning } = await post("/api/location/set", place);
+    const { warning } = await command("/api/location/set", place);
     arrived(place);
     toast("Location set: " + short(place));
     if (warning) toast(warning, "warning");
@@ -533,14 +537,14 @@ async function warp(place) {
 
 async function undo() {
     const place = shown.undo;
-    await post("/api/location/undo");
+    await command("/api/location/undo");
     arrived(place);
     map.flyTo([place.lat, place.lon], map.getZoom(), { duration: 0.8 });
     toast("Back to " + short(place));
 }
 
 async function reset() {
-    await post("/api/location/clear");
+    await command("/api/location/clear");
     arrived(null);
     toast("Reset to real GPS");
 }
@@ -684,7 +688,7 @@ function loadProfiles() {
     return loadList("profile-list", "/api/profiles", "No profiles", p => ({
         name: p.name, detail: near(p),
         pick: () => attempt(async () => {
-            const profile = await post("/api/profiles/load", { name: p.name });
+            const profile = await command("/api/profiles/load", { name: p.name });
             useSettings(profile.speed, profile.route_mode);
             if (isPlace(profile)) {
                 pick(profile.lat, profile.lon);
@@ -741,6 +745,13 @@ async function savePlace(name, place) {
     await post("/api/saved", { name, ...place });
     toast('Saved "' + name.trim() + '"');
     loadSaved();
+}
+
+/** A schedule is for the iPhone that is connected when its form opens, and the form says which. */
+function schedulePlace() {
+    const place = chosenPlace(), phone = shown?.phone.udid ?? null;
+    $("schedule-phone").textContent = phone ? "For iPhone " + shortId(phone) : "For any iPhone";
+    return { ...place, phone };
 }
 
 async function saveSchedule(name, place) {
@@ -837,7 +848,7 @@ async function startRoute() {
     const mine = lookup = {};
     updateRouteButtons();
     try {
-        const started = await post("/api/route/start", { waypoints: route.points, track: route.track, speed: speed(), mode: $("route-mode").value, randomize_speed: $("speed-randomize").checked });
+        const started = await command("/api/route/start", { waypoints: route.points, track: route.track, speed: speed(), mode: $("route-mode").value, randomize_speed: $("speed-randomize").checked });
         if (lookup !== mine) return; // stopped while it was on its way
         showStarted(started);
         toast("Route started: " + started.distance_km + " km");
@@ -894,7 +905,7 @@ async function exportGPX() {
 function radius() { return parseFloat($("wander-radius").value); }
 
 async function startWander() {
-    await post("/api/wander/start", { ...chosenPlace(), radius: radius(), speed: speed() });
+    await command("/api/wander/start", { ...chosenPlace(), radius: radius(), speed: speed() });
     toast("Wandering within " + radius() + " m");
 }
 
@@ -910,6 +921,8 @@ const heldKeys = new Set();
 let heldPad = null;
 let padPointer = null;          // the finger or mouse button that went down on the pad
 let wantedDirection = null, sentDirection = null, steering = false;
+let press = null;               // one press, from the first key down to the last one up: its id and the phone it is for
+const STILL_HELD_EVERY = 500;   // the app ends steering by itself soon after this stops coming
 
 function setUpSteering() {
     const pad = document.querySelector(".joystick-grid"), press = direction => { heldPad = direction; steer(); };
@@ -944,6 +957,7 @@ function setUpSteering() {
     onClick("btn-joy-stop", () => { letGo(); return post("/api/joystick/stop"); });
     document.addEventListener("keyup", e => { if (heldKeys.delete(e.key.toLowerCase())) steer(); });
     window.addEventListener("blur", letGo);
+    setInterval(sayStillHeld, STILL_HELD_EVERY);
 }
 
 /** Let go of every key and button, as when the window loses focus and will not see them released. */
@@ -969,16 +983,35 @@ async function steer() {
     try {
         while (wantedDirection !== sentDirection) {
             const direction = wantedDirection;
-            if (direction) await post("/api/joystick/move", { direction, speed: speed() });
-            else await post("/api/joystick/stop");
+            if (direction) {
+                press ??= { id: String(Math.random()), phone: shown?.target ?? null };
+                await command("/api/joystick/move", { direction, speed: speed(), press: press.id }, press.phone);
+            } else await post("/api/joystick/stop", { press: press.id });
             sentDirection = direction;
+            if (!direction) press = null;
             refresh();
         }
     } catch (e) {
-        sentDirection = wantedDirection; // try again at the next press or release, not in a loop
+        // It may have arrived all the same. Whoever still holds on starts again with the next press, not in a loop.
+        post("/api/joystick/stop", { press: press.id }).catch(() => {});
+        press = sentDirection = null;
         if (!e.skipped) toast(e.message, "error");
     } finally {
         steering = false;
+    }
+}
+
+/** Without this the app stops steering, as when this page is closed or hangs. */
+async function sayStillHeld() {
+    const mine = press;
+    if (!mine || !wantedDirection) return;
+    try {
+        await request("POST", "/api/joystick/hold", { press: mine.id });
+    } catch (e) {
+        if (!e.answered || steering || press !== mine) return;
+        press = sentDirection = null; // it is over, and something newer may be moving the phone
+        letGo();
+        if (!e.skipped) toast(e.message, "error");
     }
 }
 

@@ -1,5 +1,6 @@
 """One movement at a time, and the phone only goes where it was told."""
 
+import contextlib
 import json
 import threading
 import time
@@ -11,7 +12,7 @@ import geo
 import location_service
 import outside
 from conftest import Phone
-from errors import LookupFailed, NoPhone, PhoneError, Problem, Superseded
+from errors import LookupFailed, NoPhone, OtherPhone, PhoneError, Problem, Superseded
 
 HOME, PARIS, ROME = (40.0, -74.0), (48.8584, 2.2945), (41.8902, 12.4922)
 STREET = [{"lat": 40.0, "lng": -74.0}, {"lat": 40.01, "lng": -74.0}]  # 1,112 m
@@ -24,6 +25,16 @@ real_find_roads = location_service.find_roads
 def roads(monkeypatch):
     """Directions come back as the same points, unless a test replaces this."""
     monkeypatch.setattr(location_service, "find_roads", lambda points: points)
+
+
+@pytest.fixture(autouse=True)
+def page(service, clock):
+    """An open page goes on saying that the key is held, unless a test closes it."""
+    def still_held():
+        with contextlib.suppress(Problem):
+            service.keep_steering("key")
+
+    clock.page = still_held
 
 
 def near(place, other, metres=6):
@@ -58,7 +69,7 @@ def test_reset_stops_moving_the_phone(service, phone, clock):
 @pytest.mark.parametrize("start", [
     lambda s: s.start_route(STREET, 5),
     lambda s: s.start_wander(*HOME, 200, 5),
-    lambda s: s.start_joystick("n", 5),
+    lambda s: s.start_joystick("n", 5, press="key"),
 ])
 def test_reset_while_moving_sends_nothing_more(service, phone, clock, start):
     service.set_location(*HOME)
@@ -86,7 +97,7 @@ def test_reset_waits_for_a_place_still_on_its_way(service, bridge):
 
     service.attach(Slow(), bridge, "slow")
     service.set_location(*HOME)
-    service.start_joystick("n", 5)
+    service.start_joystick("n", 5, press="key")
     service.clear_location()
     time.sleep(0.1)
     assert order[-1] == "clear" and order.count("clear") == 1
@@ -394,7 +405,7 @@ def test_reset_clears_undo(service):
 STARTS = {
     "route": lambda s: s.start_route(STREET, 5, mode="loop"),
     "wander": lambda s: s.start_wander(*HOME, 200, 5),
-    "joystick": lambda s: s.start_joystick("n", 5),
+    "joystick": lambda s: s.start_joystick("n", 5, press="key"),
 }
 
 
@@ -459,7 +470,7 @@ def test_a_stop_that_arrives_first_still_wins(service, phone, clock):
 
     def move():
         try:
-            service.start_joystick("n", 5)
+            service.start_joystick("n", 5, press="key")
         except Superseded:
             outcome.append("skipped")
 
@@ -642,7 +653,7 @@ def test_nothing_is_sent_without_a_phone(service, phone):
     service.detach()
     count = len(phone.sent)
     for act in (lambda: service.set_location(*PARIS), service.clear_location, lambda: service.start_route(STREET, 5),
-                lambda: service.start_wander(*HOME, 100, 5), lambda: service.start_joystick("n", 5)):
+                lambda: service.start_wander(*HOME, 100, 5), lambda: service.start_joystick("n", 5, press="key")):
         with pytest.raises(NoPhone):
             act()
     assert len(phone.sent) == count
@@ -712,6 +723,85 @@ def test_another_phone_is_left_alone(service, phone, bridge, clock):
     assert state["location"] is None and state["undo"] is None and not state["cooldown"]["active"]
     service.attach(mine, bridge, "mine")
     assert mine.sent[0] == PARIS
+
+
+COMMANDS = {
+    "warp": lambda s, phone: s.set_location(*ROME, phone=phone),
+    "undo": lambda s, phone: s.undo(phone=phone),
+    "reset": lambda s, phone: s.clear_location(phone=phone),
+    "joystick": lambda s, phone: s.start_joystick("n", 5, press="other", phone=phone),
+    "route": lambda s, phone: s.start_route(STREET, 5, phone=phone),
+    "wander": lambda s, phone: s.start_wander(*ROME, 200, 5, phone=phone),
+    "resume": lambda s, phone: s.pause_route(False, phone=phone),
+}
+
+
+@pytest.mark.parametrize("command", COMMANDS)
+@pytest.mark.parametrize("shown", ["yours", ""], ids=["another phone", "no phone"])
+def test_a_command_for_another_phone_changes_nothing(service, phone, clock, command, shown):
+    service.set_location(*HOME)
+    service.set_location(*PARIS)
+    service.start_route(FAR, 5)
+    if command == "resume":
+        service.pause_route(True)
+    clock.run(service, 3)
+    before = service.status()
+    with pytest.raises(OtherPhone, match="Nothing was changed"):
+        COMMANDS[command](service, shown)
+    clock.run(service, 3)
+    after = service.status()
+    assert after["moving"] == "route" and after["route"]["paused"] == before["route"]["paused"]
+    assert after["undo"] == before["undo"] and phone.cleared == 0
+    assert all(near(p, PARIS, 50) for p in phone.sent[-3:])
+
+
+@pytest.mark.parametrize("command", [c for c in COMMANDS if c != "resume"])
+def test_a_phone_switched_while_a_command_waits_is_not_moved(service, bridge, clock, command):
+    """The page showed one phone, and by the time it is this command's turn another one is connected."""
+    service.set_location(*HOME)
+    service.set_location(*PARIS)
+    yours, outcome = Phone(), []
+
+    def ask():
+        try:
+            COMMANDS[command](service, "mine")
+        except OtherPhone:
+            outcome.append("told")
+
+    real = service._turn
+
+    def switched_first(*args, **kwargs):
+        service.attach(yours, bridge, "yours")
+        return real(*args, **kwargs)
+
+    service._turn = switched_first
+    ask()
+    service._turn = real
+    clock.run(service, 3)
+    assert outcome == ["told"] and yours.sent == [] and yours.cleared == 0
+
+
+def test_a_refused_command_does_not_call_off_one_that_is_waiting(service, monkeypatch):
+    def look(points):
+        with pytest.raises(OtherPhone):
+            service.set_location(*ROME, phone="yours")
+        return points
+
+    monkeypatch.setattr(location_service, "find_roads", look)
+    service.start_route(STREET, 5, phone="mine")
+    assert moving_now(service) == "route"
+
+
+def test_the_status_names_the_phone_it_is_about(service, bridge, clock):
+    """Also while that one is away, because a Reset still reaches it then."""
+    assert location_service.LocationService(clock).status()["target"] is None
+    service.set_location(*HOME)
+    service.detach()
+    assert service.status()["target"] == "mine"
+    with pytest.raises(NoPhone, match="as soon as"):
+        service.clear_location(phone=service.status()["target"])
+    service.attach(back := Phone(), bridge, "mine")
+    assert back.cleared == 1
 
 
 def test_directions_for_one_phone_never_move_another(service, bridge, monkeypatch, clock):
@@ -967,7 +1057,7 @@ def test_wander_inside_the_circle_starts_from_here(service, phone, clock):
 def test_speed_and_radius_must_be_above_zero(service, phone, bad):
     service.set_location(*HOME)
     for act in (lambda: service.start_wander(*HOME, 100, bad), lambda: service.start_wander(*HOME, bad, 5),
-                lambda: service.start_route(STREET, bad), lambda: service.start_joystick("n", bad)):
+                lambda: service.start_route(STREET, bad), lambda: service.start_joystick("n", bad, press="key")):
         with pytest.raises(Problem, match="above zero"):
             act()
     assert moving_now(service) is None
@@ -981,13 +1071,130 @@ def test_a_route_needs_two_different_points(service):
 
 def test_the_joystick_goes_the_right_way_at_the_right_speed(service, phone, clock):
     with pytest.raises(Problem):
-        service.start_joystick("n", 5)
+        service.start_joystick("n", 5, press="key")
     service.set_location(*HOME)
-    service.start_joystick("ne", 36)
+    service.start_joystick("ne", 36, press="key")
     clock.run(service, 10)
     here = tuple(service.get_current().values())
     assert geo.distance(HOME, here) == pytest.approx(100, abs=4)
     assert here[0] > HOME[0] and here[1] > HOME[1]
+
+
+# ── Steering needs a page that goes on asking for it ───────────
+
+def test_steering_ends_by_itself_when_the_page_goes_quiet(service, phone, clock):
+    service.set_location(*HOME)
+    service.start_joystick("n", 36, press="key")
+    clock.run(service, 10)
+    here = tuple(service.get_current().values())
+    clock.page = lambda: None   # reloaded, closed, hung, or its last message was lost
+    clock.run(service, 60)
+    state = service.status()
+    assert state["moving"] is None and state["notices"] == []
+    there = tuple(state["location"].values())
+    assert geo.distance(here, there) <= 10 * 2, "it went on for two seconds at most"
+    assert all(near(p, there) for p in phone.sent[-20:]) and phone.sent[-1] != there, "and is held there"
+
+
+def test_steering_that_ends_by_itself_finishes_no_route(service, clock):
+    service.start_route(STREET, 5)
+    service.start_joystick("n", 5, press="key")
+    clock.page = lambda: None
+    clock.run(service, 10)
+    assert not service.status()["route"]["completed"]
+
+
+def test_a_held_key_moves_evenly(service, phone, clock):
+    """Saying that it is still held sends nothing extra and starts nothing again."""
+    service.set_location(*HOME)
+    service.start_joystick("n", 36, press="key")
+    clock.run(service, 1)
+    count = len(phone.sent)
+    clock.run(service, 20)
+    hops = [geo.distance(a, b) for a, b in zip(phone.sent[count:], phone.sent[count + 1:])]
+    assert len(hops) == pytest.approx(100, abs=2) and max(hops) < 2.1 and min(hops) > 1.9
+
+
+def test_the_page_is_heard_while_the_phone_is_slow(service):
+    """The phone takes its time to answer, and the lock is taken until it does."""
+    service.set_location(*HOME)
+    service.start_joystick("n", 5, press="key")
+    with service._lock:
+        asking = threading.Thread(target=service.keep_steering, args=("key",))
+        asking.start()
+        asking.join(2)
+        assert not asking.is_alive()
+
+
+def test_a_phone_that_takes_seconds_to_answer_does_not_end_a_held_key(service, phone, clock):
+    service.set_location(*HOME)
+    real = phone.set
+
+    async def slow(lat, lon):
+        for _ in range(8):      # four seconds, in which the page goes on
+            clock.time += 0.5
+            clock.page()
+        await real(lat, lon)
+
+    phone.set = slow
+    count = len(phone.sent)
+    service.start_joystick("n", 5, press="key")
+    give_up = time.monotonic() + 5
+    while len(phone.sent) < count + 20 and time.monotonic() < give_up:
+        time.sleep(0.001)
+    assert len(phone.sent) >= count + 20 and moving_now(service) == "joystick"
+    service.stop("joystick")
+    phone.set = real
+
+
+def test_a_late_stop_leaves_a_newer_press_alone(service, clock):
+    service.set_location(*HOME)
+    service.start_joystick("n", 5, press="first")
+    service.start_joystick("e", 5, press="key")
+    service.stop("joystick", press="first")
+    clock.run(service, 5)
+    assert moving_now(service) == "joystick"
+    service.stop("joystick", press="key")
+    assert moving_now(service) is None
+
+
+def test_a_press_that_is_already_over_does_not_begin(service, clock):
+    """Its message was held up, and the stop got there first."""
+    service.set_location(*HOME)
+    service.stop("joystick", press="key")
+    with pytest.raises(Superseded):
+        service.start_joystick("n", 5, press="key")
+    assert moving_now(service) is None
+
+
+def test_the_stop_button_ends_any_steering(service):
+    service.set_location(*HOME)
+    service.start_joystick("n", 5, press="key")
+    service.stop("joystick")
+    assert moving_now(service) is None
+
+
+def test_holding_a_key_never_starts_anything_again(service, clock):
+    """Something newer took over. The key is still down, but the phone stays where it was sent."""
+    service.set_location(*HOME)
+    service.start_joystick("n", 5, press="key")
+    clock.run(service, 3)
+    service.set_location(*PARIS)
+    with pytest.raises(Superseded):
+        service.keep_steering("key")
+    clock.run(service, 5)
+    assert moving_now(service) is None and near(tuple(service.get_current().values()), PARIS, 1)
+    with pytest.raises(Superseded):
+        service.keep_steering("never pressed")
+
+
+def test_a_page_that_was_only_busy_is_told_that_steering_stopped(service, clock):
+    service.set_location(*HOME)
+    service.start_joystick("n", 5, press="key")
+    clock.page = lambda: None
+    clock.run(service, 5)
+    with pytest.raises(Problem, match="Press again"):
+        service.keep_steering("key")
 
 
 def test_cooldown_counts_down_after_a_jump(service, clock):
