@@ -1101,26 +1101,31 @@ function look() {
     document.querySelectorAll(".joy-btn").forEach(b => b.classList.toggle("active", b.dataset.dir === direction));
 }
 
-/** Tell the phone the direction being held, one message at a time. */
+/** Tell the phone the direction being held, one message at a time. Letting go waits for nothing, also not for the
+    answer to the press. */
 async function steer() {
+    const before = wanted;
     look();
+    if (before.press?.isTold && !wanted.direction && wanted !== before) attempt(() => stopPress(before.press, wanted.given));
     if (steering) return;
     steering = true;
-    while (sent !== wanted) {
+    while (wanted.direction && sent !== wanted) {
         const { direction, press, given } = sent = wanted;
+        press.isTold = true;
         try {
-            if (direction) await command("/api/joystick/move", { direction, speed: speed(), press: press.id }, { phone: press.phone, given });
-            else await command("/api/joystick/stop", { press: press.id }, { phone: press.phone, given });
+            await command("/api/joystick/move", { direction, speed: speed(), press: press.id }, { phone: press.phone, given });
             refresh();
         } catch (e) {
             // It may have arrived all the same. It is not tried again in a loop, so whoever still holds on has to press again.
-            if (direction) command("/api/joystick/stop", { press: press.id }, { phone: press.phone, given: given + 1 }).catch(() => {});
+            stopPress(press, given + 1).catch(() => {});
             if (sent === wanted) forgetPress();
             if (!e.skipped) toast(e.message, "error");
         }
     }
     steering = false;
 }
+
+function stopPress(press, given) { return command("/api/joystick/stop", { press: press.id }, { phone: press.phone, given }); }
 
 /** Without this the app stops steering, as when this page is closed or hangs. */
 async function sayStillHeld() {
