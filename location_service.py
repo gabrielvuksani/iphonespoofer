@@ -106,13 +106,14 @@ class Turns(threading.Condition):
 class Movement:
     """Something that wants to move the phone. Its stop event ends it, even before it has begun."""
 
-    def __init__(self, kind, phone=None, order=None, press=None, speed=None, route=None, seen=0):
+    def __init__(self, kind, phone=None, order=None, press=None, speed=None, route=None, place=None, seen=0):
         self.kind = kind
         self.phone = phone          # the one it is for, or None for whichever is in use
         self.order = order
         self.ready = kind != "route"    # it only waits for its turn. A route looks up its roads first
         self.speed = speed
         self.route = route
+        self.place = place          # Undo: where the page said that it goes
         self.error = None           # why it could not start
         self.stop = threading.Event()
         self.paused = False         # then the phone is held where it is
@@ -370,6 +371,8 @@ class LocationService:
             return Problem("Set a place first, then steer from there.")
         if move.kind == "undo" and not self._undo:
             return Problem("There is nothing to undo.")
+        if move.kind == "undo" and move.place != self._undo:
+            return OutOfDate("Undo goes back to another place now: {:.4f}, {:.4f}. Press it again to go there.".format(*self._undo))
         return None
 
     def _next(self):
@@ -516,8 +519,9 @@ class LocationService:
             self._jump(place)
         return ended
 
-    def undo(self, phone=None, order=None):
-        with self._turn(self._arrive("undo", phone, order)):
+    def undo(self, lat, lon, phone=None, order=None):
+        """Go back to this place, if that is still where the last jump came from."""
+        with self._turn(self._arrive("undo", phone, order, place=geo.check_place(lat, lon))):
             self._jump(self._undo)
             self._undo = None
 

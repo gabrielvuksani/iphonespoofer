@@ -22,6 +22,7 @@ MOVERS = ("place", "reset", "undo", "wander", "joystick", "route")
 # What has not begun yet, and what may replace it. Its own Stop always may, and so may letting go of the key.
 REPLACED_BY = {"route": MOVERS, **dict.fromkeys(("place", "reset", "undo", "wander", "joystick"), ("place", "reset"))}
 DONE, NOT_NOW, SKIPPED, SKIPPED_AND_TOLD, FAILED = 200, 400, 409, 410, 502
+CHANGED = SKIPPED_AND_TOLD      # Undo would go somewhere else than it said
 
 
 class Command:
@@ -29,7 +30,7 @@ class Command:
 
     def __init__(self, page, turn, kind, where=None, press=None, stops=None, roads=False):
         self.page, self.turn, self.kind = page, turn, kind
-        self.where = where      # a place, the middle of a circle or the start of a route
+        self.where = where      # a place, the middle of a circle, the start of a route, or what the label of Undo said
         self.press = press      # which press of a key this is, or lets go of
         self.stops = stops      # for a Stop: what kind
         self.roads = roads      # a route whose roads are looked up first
@@ -151,7 +152,10 @@ class Model:
             command.answer = SKIPPED
 
     def _cannot(self, command):
-        return command.kind == "joystick" and not self.place or command.kind == "undo" and not self.undo
+        if command.kind == "undo" and self.undo and self.undo != command.where:
+            return CHANGED
+        nothing_there = command.kind == "joystick" and not self.place or command.kind == "undo" and not self.undo
+        return NOT_NOW if nothing_there else None
 
     def _go_on(self):
         while not self.at_phone:
@@ -163,7 +167,7 @@ class Model:
                            if not any(later in able and later.kind in REPLACED_BY[c.kind] for later in ready[n + 1:]))
             if command not in able:
                 self.line.remove(command)
-                command.answer = NOT_NOW
+                command.answer = self._cannot(command)
                 continue
             self.line = self._pending()
             for older in self.line[:self.line.index(command)]:
@@ -314,7 +318,7 @@ class Stage:
             elif command.kind == "reset":
                 s.clear_location(order=order)
             elif command.kind == "undo":
-                s.undo(order=order)
+                s.undo(*command.where, order=order)
             elif command.kind == "wander":
                 s.start_wander(*command.where, 100, command.speed, order=order)
             elif command.kind == "joystick":
@@ -436,7 +440,8 @@ def random_script(seed):
     def give():
         page = dice.choice((1, 1, 1, 2))
         turns[page] += 1
-        kind = dice.choice(("place", "place", "reset", "reset", "undo", "wander", "joystick", "joystick", "joystick", "route", "route", "route", "stop", "stop"))
+        kind = dice.choice(["place", "place", "reset", "reset", "wander", "joystick", "joystick", "joystick", "route", "route", "route", "stop", "stop"]
+                           + ["undo"] * (4 if model.undo else 1))
         about = {}
         if kind == "joystick":      # press a key, change the direction, or let go
             if held[page] and dice.random() < 0.6:
@@ -449,6 +454,8 @@ def random_script(seed):
                 about = {"press": held[page]}
         elif kind == "stop":
             about = {"stops": dice.choice(("route", "route", "wander", "joystick"))}
+        elif kind == "undo":        # mostly what the page shows now, and sometimes what it showed long ago
+            about = {"where": model.undo if model.undo and dice.random() < 0.8 else dice.choice(PLACES)}
         elif kind in ("place", "wander", "route"):
             about = {"where": dice.choice(PLACES), "roads": kind == "route" and dice.random() < 0.7}
         return Command(page, turns[page], kind, **about)
@@ -509,18 +516,20 @@ def named():
     return {
         "Reset waits, then a key": after(c(2, "place", B), c(3, "reset"), c(4, "joystick", **key)),
         "Warp waits, then a key": after(c(2, "place", B), c(3, "place", C), c(4, "joystick", **key)),
-        "Reset waits, then Undo": after(c(2, "place", B), c(3, "reset"), c(4, "undo")),
+        "Reset waits, then Undo": after(c(2, "place", B), c(3, "reset"), c(4, "undo", D)),
         "Reset waits, then a wander": after(c(2, "place", B), c(3, "reset"), c(4, "wander", C)),
         "Reset waits, then a Start without a road": [*after(c(2, "place", B), c(3, "reset"), lost), ("roads", lost, False)],
         "Reset waits, then a Warp": after(c(2, "place", B), c(3, "reset"), c(4, "place", C)),
-        "Undo while Reset is at work": after(c(2, "reset"), c(3, "undo")),
-        "Undo waits, then Reset and Undo": after(c(2, "place", B), c(3, "undo"), c(4, "reset"), c(5, "undo")),
+        "Undo while Reset is at work": after(c(2, "reset"), c(3, "undo", D)),
+        "Undo waits, then Reset and Undo": after(c(2, "place", B), c(3, "undo", D), c(4, "reset"), c(5, "undo", D)),
+        "Warp waits, then Undo with the label from before": after(c(2, "place", B), c(3, "undo", D)),
+        "Undo with a label that is out of date": [*after(c(2, "place", B)), ("phone_answers", True), *sent(c(3, "undo", D))],
         "a wander's Stop arrives after a Start": [
             *after(stopped, looked_up, stop_wander), *sent(c(6, "stop", stops="route")), ("roads", looked_up, True)],
         "Stop, Start and Wander arrive backwards": after(c(5, "stop", stops="route"), start, wander),
         "a key is let go before its turn, and the Start before it goes on": after(
             c(2, "place", B), c(3, "route", C), c(4, "joystick", **key), c(5, "stop", stops="joystick", **key)),
-        "a Start waits, then Undo": after(c(2, "place", B), c(3, "route", C), c(4, "undo")),
+        "a Start waits, then Undo": after(c(2, "place", B), c(3, "route", C), c(4, "undo", A)),
         "a late Reset after a key": after(c(4, "joystick", **key), c(3, "reset")),
         "a late Reset after a Warp and a key": after(c(4, "place", B), c(5, "joystick", **key), c(3, "reset")),
         "letting go in one window leaves the other alone": after(

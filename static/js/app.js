@@ -611,7 +611,7 @@ async function warp({ lat, lon }, done = "Location set: " + short({ lat, lon }))
 
 async function undo() {
     const place = shown.undo;
-    await command("/api/location/undo");
+    await command("/api/location/undo", place);
     arrived(place);
     map.flyTo([place.lat, place.lon], map.getZoom(), { duration: 0.8 });
     toast("Back to " + short(place));

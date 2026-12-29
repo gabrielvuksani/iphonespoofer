@@ -163,7 +163,8 @@ def api_set_location():
 
 @app.route("/api/location/undo", methods=["POST"])
 def api_undo():
-    connection.location.undo(**_given(_body()))
+    data = _body()
+    connection.location.undo(**_place(data), **_given(data))
     return jsonify({})
 
 

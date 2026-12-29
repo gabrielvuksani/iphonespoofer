@@ -12,7 +12,7 @@ import geo
 import location_service
 import outside
 from conftest import Phone
-from errors import LookupFailed, NoPhone, OtherPhone, PhoneError, Problem, Superseded
+from errors import LookupFailed, NoPhone, OtherPhone, OutOfDate, PhoneError, Problem, Superseded
 
 HOME, PARIS, ROME = (40.0, -74.0), (48.8584, 2.2945), (41.8902, 12.4922)
 STREET = [{"lat": 40.0, "lng": -74.0}, {"lat": 40.01, "lng": -74.0}]  # 1,112 m
@@ -43,6 +43,11 @@ def near(place, other, metres=6):
 
 def moving_now(service):
     return service.status()["moving"]
+
+
+def undo(service, shown=None):
+    """Like the page, it says which place the button showed."""
+    service.undo(**(shown or service.status()["undo"] or {"lat": 0, "lon": 0}))
 
 
 def waits(service, kind):
@@ -408,11 +413,26 @@ def test_undo_goes_back_to_the_last_place_that_was_set(service, phone):
     assert service.status()["undo"] is None
     service.set_location(*PARIS)
     assert service.status()["undo"] == {"lat": 40.0, "lon": -74.0}
-    service.undo()
+    undo(service)
     assert service.get_current() == {"lat": 40.0, "lon": -74.0}
     assert service.status()["undo"] is None
     with pytest.raises(Problem):
-        service.undo()
+        undo(service)
+
+
+def test_undo_goes_nowhere_else_than_the_page_said(service, phone):
+    """Another window or a schedule moved the phone since."""
+    service.set_location(*HOME)
+    service.set_location(*PARIS)
+    shown = service.status()["undo"]
+    service.set_location(*ROME)
+    count = len(phone.sent)
+    with pytest.raises(OutOfDate, match="48.8584, 2.2945"):
+        undo(service, shown)
+    assert len([p for p in phone.sent[count:] if not near(p, ROME)]) == 0
+    assert service.status()["undo"] == {"lat": PARIS[0], "lon": PARIS[1]}, "it still goes there"
+    undo(service)
+    assert service.get_current() == {"lat": PARIS[0], "lon": PARIS[1]}
 
 
 def test_a_failed_move_does_not_change_undo(service, phone):
@@ -680,7 +700,7 @@ def test_a_missed_command_counts_when_nothing_else_would_notice(service, phone, 
 def test_an_undo_with_nothing_to_undo_leaves_a_route_running(service):
     service.start_route(STREET, 5)
     with pytest.raises(Problem):
-        service.undo()
+        undo(service)
     assert moving_now(service) == "route"
 
 
@@ -790,7 +810,7 @@ def test_another_phone_is_left_alone(service, phone, bridge, clock):
 
 COMMANDS = {
     "warp": lambda s, phone: s.set_location(*ROME, phone=phone),
-    "undo": lambda s, phone: s.undo(phone=phone),
+    "undo": lambda s, phone: s.undo(*HOME, phone=phone),
     "reset": lambda s, phone: s.clear_location(phone=phone),
     "joystick": lambda s, phone: s.start_joystick("n", 5, press="other", phone=phone),
     "route": lambda s, phone: s.start_route(STREET, 5, phone=phone),
@@ -1063,7 +1083,7 @@ def test_starting_a_route_far_away_is_a_jump_like_warp(service, phone, clock):
     assert state["undo"] == {"lat": HOME[0], "lon": HOME[1]}
     clock.run(service, 3)
     assert phone.sent.count(PARIS) == 1
-    service.undo()
+    undo(service)
     assert service.get_current() == {"lat": HOME[0], "lon": HOME[1]} and moving_now(service) is None
 
 

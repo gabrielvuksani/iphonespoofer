@@ -234,7 +234,7 @@ def test_what_is_refused_calls_nothing_off(page):
     late = page.give(START[0], **START[1])
     assert page.do("/api/location/set", lat=91, lon=0) == 400
     assert page.do("/api/location/set", **{**ROME, "phone": "yours"}) == 412
-    assert page.do("/api/location/undo") == 400
+    assert page.do("/api/location/undo", **ROME) == 400
     assert late.finish() == 200 and moving() == "route"
 
 

@@ -245,10 +245,12 @@ def test_a_reset_the_phone_refused_is_an_error(connected, phone):
 def test_undo(connected):
     connected.post("/api/location/set", json={"lat": 1, "lon": 2})
     connected.post("/api/location/set", json={"lat": 3, "lon": 4})
-    assert connected.post("/api/location/undo").status_code == 200
+    assert connected.post("/api/location/undo", json={"lat": 3, "lon": 4}).status_code == 410, "that is not where it goes back to"
+    assert connected.post("/api/location/undo", json={"lat": 1, "lon": 2}).status_code == 200
     state = connected.get("/api/status").json
     assert state["location"] == {"lat": 1, "lon": 2} and state["undo"] is None
-    assert connected.post("/api/location/undo").status_code == 400
+    nothing = connected.post("/api/location/undo", json={"lat": 1, "lon": 2})
+    assert nothing.status_code == 400 and nothing.json["error"] == "There is nothing to undo."
 
 
 # ── Profiles, schedules and routes ─────────────────────────────
@@ -303,7 +305,7 @@ def notices(client):
 
 
 MOVES = {
-    "/api/location/set": {"lat": 1, "lon": 2}, "/api/location/undo": {}, "/api/location/clear": {},
+    "/api/location/set": {"lat": 1, "lon": 2}, "/api/location/undo": {"lat": 1, "lon": 2}, "/api/location/clear": {},
     "/api/joystick/move": {"direction": "n", "speed": 5, "press": "1"}, "/api/route/resume": {}, "/api/route/pause": {},
     "/api/route/start": {"waypoints": [{"lat": 1, "lng": 2}, {"lat": 3, "lng": 4}], "speed": 5},
     "/api/wander/start": {"lat": 1, "lon": 2, "radius": 100, "speed": 5},
