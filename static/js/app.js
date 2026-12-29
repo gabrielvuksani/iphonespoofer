@@ -7,6 +7,8 @@ let chosen = false;             // the boxes hold a place someone is choosing, n
 let shown = null;               // the last status from the app
 let statusTurn = 0;             // a status asked for before something changed is out of date
 let statusTimer = null;
+let told = null;                // the last connection the person heard about
+let switching = false;          // this page is connecting an iPhone, and says itself how that ends
 let route = { id: null, points: [], track: false, path: null, distance: null };
 let starting = null;            // the start this page asked for and has no answer to yet
 let lookupsHere = new Set();    // the lookups this page asked for, so it hears itself how they end
@@ -234,7 +236,7 @@ function render(state) {
     const before = shown, was = before?.location, now = state.location;
     shown = state;
     if (!before && state.moving) setSpeed(state.speed_kmh);
-    renderPhone(state.phone, before?.phone);
+    renderPhone(state.phone);
     if (now && (now.lat !== was?.lat || now.lon !== was?.lon)) {
         if (!before) map.setView([now.lat, now.lon]);
         else if (followMode && state.moving) map.panTo([now.lat, now.lon], { animate: true, duration: 0.3 });
@@ -249,7 +251,7 @@ function render(state) {
     showNotices(state.notices);
 }
 
-function renderPhone(phone, before) {
+function renderPhone(phone) {
     const type = phone.connected ? phone.connection_type || "Connected" : "";
     $("device-dot").classList.toggle("connected", phone.connected);
     $("device-label").textContent = phone.connected ? phone.name : phone.connecting ? "Connecting..." : "No device";
@@ -263,11 +265,17 @@ function renderPhone(phone, before) {
     $("dev-model").textContent = phone.model || "";
     $("dev-udid").textContent = phone.udid ? shortId(phone.udid) : "";
     $("dev-udid").title = phone.udid || "";
-    if (phone.connected && !before?.connected) {
+    if (!switching) tellConnection(phone);
+}
+
+/** Say when an iPhone comes or goes. After a switch that is one message, with what the switch stopped. */
+function tellConnection(phone, stopped = null) {
+    if (phone.connected && phone.udid !== told) {
         $("connect-status").textContent = "";
-        toast("iPhone connected" + (phone.connection_type ? " (" + type + ")" : ""));
+        toast("iPhone connected" + (phone.connection_type ? " (" + phone.connection_type + ")" : "") + (stopped ? ". The " + stopped + " stopped." : ""));
     }
-    if (!phone.connected && before?.connected) toast("The iPhone disconnected", "error");
+    if (!phone.connected && told) toast("The iPhone disconnected", "error");
+    told = phone.udid;
 }
 
 function renderRoute(state, before) {
@@ -308,13 +316,16 @@ async function connect(wifi, udid = null) {
     buttons.forEach(b => { b.disabled = true; });
     buttons[wifi ? 1 : 0].classList.add("btn-loading");
     $("connect-status").textContent = wifi ? "Looking for your iPhone on WiFi..." : "Looking for your iPhone...";
+    switching = true;
     try {
-        await post("/api/device/connect", { wifi, udid });
-        $("connect-status").textContent = "";
+        const phone = await post("/api/device/connect", { wifi, udid });
+        told = null; // also when it is the same one again
+        tellConnection(phone, phone.stopped);
     } catch (e) {
         $("connect-status").textContent = e.message;
         toast(e.message, "error");
     }
+    switching = false;
     buttons.forEach(b => { b.disabled = false; b.classList.remove("btn-loading"); });
     refresh();
 }

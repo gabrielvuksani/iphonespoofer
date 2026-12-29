@@ -23,23 +23,30 @@ class Connection:
         return {**self.devices.info(), "connecting": self._first_attempt}
 
     def connect(self, wifi=False, udid=None, retries=10):
-        """Connect to a phone. Without a name this shares an attempt that has just worked."""
+        """Connect to a phone. Without a name this shares an attempt that has just worked.
+        Someone asked for it, so what it stopped is part of the answer and no interruption."""
         tunnel_service.ensure_tunnel()
         with self._lock:
+            stopped = None
             if udid or not self.devices.tunnel:
-                self._connect(wifi, udid, retries)
-            return self.info()
+                stopped = self.location.detach(on_purpose=True)
+                try:
+                    self._connect(wifi, udid, retries)
+                except Problem as e:
+                    if stopped:
+                        raise type(e)(f"{e} The {stopped} stopped.") from e
+                    raise
+            return {**self.info(), "stopped": stopped}
 
     def _connect(self, wifi=False, udid=None, retries=1):
         self._may_retry = False
-        self.location.detach()
         self.devices.connect(wifi, udid, retries)
         try:
             if not self._closed.is_set():
                 self.location.attach(self.devices.simulator, self.devices.bridge, self.devices.wanted)
-        except Problem:
+        except PhoneError as e:
             self._let_go()
-            raise
+            raise PhoneError("The iPhone did not answer. Unlock it, check the connection, and press Connect.") from e
 
     def _let_go(self):
         self.location.detach()

@@ -72,7 +72,7 @@ Press `?` in the app for all the shortcuts, and `G` for what is good to know.
 
 - **No device found:** unlock the phone, check Developer Mode, then unplug it and plug it back in. On Windows, check that iTunes is installed.
 - **The real location keeps coming back:** from iOS 18 the phone drops the place you set when the connection ends. Keep it plugged in, or connected over Wi-Fi.
-- **The phone was unplugged for a moment, or stopped answering:** the app connects again by itself, once. A route that was running stops, and the app says so. A phone that was away for less than 10 minutes gets its place back. After that it goes to its real location. The app never picks another phone for you.
+- **The phone was unplugged for a moment, or stopped answering:** the app connects again by itself, once. If that does not work, press Connect. A route that was running stops, and the app says so. A phone that was away for less than 10 minutes gets its place back. After that it goes to its real location. The app never picks another phone for you.
 - **Port 8080 is already in use:** another app is using it. Close that app and try again.
 
 ## Your data

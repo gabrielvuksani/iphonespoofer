@@ -261,6 +261,58 @@ def test_switching_phones_moves_neither(link):
     assert link.location.status()["location"] is None
 
 
+ROUTE = [{"lat": 40, "lng": -74}, {"lat": 41, "lng": -74}]
+
+
+@pytest.mark.parametrize("udid", ["yours", "mine"])
+def test_switching_on_purpose_says_what_stopped_and_is_no_trouble(link, udid):
+    link.connect(udid="mine")
+    link.location.start_route(ROUTE, 5, track=True)
+    assert link.connect(udid=udid)["stopped"] == "route"
+    assert said(link) == [] and link.location.status()["moving"] is None
+    assert link.connect(udid=udid)["stopped"] is None, "nothing was moving this time"
+
+
+@pytest.mark.parametrize("trouble, says", [("refuses", "Developer Mode"), ("is gone", "is not here")])
+def test_a_switch_that_fails_says_what_it_stopped(link, trouble, says):
+    link.connect(udid="mine")
+    link.location.start_wander(40, -74, 100, 5)
+    if trouble == "refuses":
+        link.refuse.add(YOURS["address"])
+    else:
+        del link.seen["yours"]
+    with pytest.raises(Problem, match=f"{says}.* The wander stopped"):
+        link.connect(udid="yours", retries=1)
+    assert said(link) == []
+
+
+def test_a_pulled_cable_is_an_interruption(link):
+    link.connect(udid="mine")
+    link.location.start_route(ROUTE, 5, track=True)
+    link.seen = {}
+    link.check()
+    assert said(link) == ["The connection to the iPhone was interrupted, so the route stopped."]
+
+
+def test_a_phone_that_stays_quiet_says_what_to_press(link, clock, monkeypatch):
+    """It can be reached again but takes nothing. The app does not try a second time."""
+    link.location._clock = clock
+    link.connect(udid="mine")
+    link.location.set_location(40, -74)
+
+    async def connect(address, port):
+        link.tries += 1
+        link.devices.simulator = Phone()
+        link.devices.simulator.broken = True
+
+    monkeypatch.setattr(link.devices, "_init_connection", connect)
+    go_silent(link, clock)
+    for _ in range(4):
+        link.check()
+    assert link.tries == 2 and not link.info()["connected"]
+    assert len(said(link)) == 1 and "press Connect" in said(link)[0] and "try again" not in said(link)[0]
+
+
 def test_a_phone_that_will_not_take_its_place_back_is_not_connected(link, monkeypatch):
     link.connect(udid="mine")
     link.location.set_location(40, -74)
