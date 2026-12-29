@@ -32,7 +32,7 @@ HOLD_STEP = 1.5
 ANSWER_TIME = 5         # seconds the phone gets to answer
 MISSES_ALLOWED = 3      # unanswered places in a row before a movement stops
 HOLD_MISSES_ALLOWED = 10
-AWAY_ALLOWED = 600      # seconds a phone may be gone and still get its place back
+AWAY_ALLOWED = 600      # seconds. A phone that was away for less gets its place back
 ROAD_WITHIN = 2000      # metres from a point to its nearest road, or the phone would land far from the click
 MAX_STOPS = 100         # the road service takes no more
 
@@ -76,7 +76,7 @@ class Movement:
     def __init__(self, kind):
         self.kind = kind
         self.stop = threading.Event()
-        self.paused = False
+        self.paused = False         # then the phone is held where it is
 
 
 class Route:
@@ -138,6 +138,18 @@ class Route:
         }
 
 
+class KnownPhone:
+    """What the app knows about one phone. It stays while the phone is away or another one is in use."""
+
+    def __init__(self, udid):
+        self.udid = udid
+        self.place = None           # where it was last confirmed to be
+        self.heard = 0              # when it last answered
+        self.wants_reset = False    # it has to go back to real GPS and has not confirmed it
+        self.is_real = False        # it confirmed a Reset, and was sent no place since
+        self.cooldown = (0, 0)      # when the wait after a jump began and when it ends
+
+
 class LocationService:
     """The one owner of where the phone is.
 
@@ -154,11 +166,8 @@ class LocationService:
         self._simulator = None
         self._bridge = None
         self._phone = None          # the phone in use, or the last one
-        self._places = {}           # where each phone was last confirmed to be
-        self._heard = {}            # when each phone last answered
-        self._to_reset = set()      # phones that have to go back to real GPS and have not confirmed it
+        self._known = {}            # every phone since the app was opened
         self._undo = None
-        self._cooldown = (0, 0)     # when it began and when it ends
         self._notices = ()
         self._notice_ids = count(int(time.time() * 1000))  # never one that an earlier run of the app used
 
@@ -168,15 +177,16 @@ class LocationService:
         """Use this connection. A phone gets its own place back after a short absence. A new one is left alone."""
         with self._lock:
             self._end()
-            if phone != self._phone:
+            if self._phone is None or phone != self._phone.udid:
                 self._newest = None  # what was asked for the other phone is not for this one
-                self._phone, self._undo, self._route, self._cooldown = phone, None, None, (0, 0)
+                self._phone, self._undo, self._route = self._known.setdefault(phone, KnownPhone(phone)), None, None
             self._simulator, self._bridge = simulator, bridge
-            away = phone in self._places and self._clock.now() - self._heard[phone] > AWAY_ALLOWED
-            if away or phone in self._to_reset:
+            place = self._phone.place
+            away = place is not None and self._clock.now() - self._phone.heard >= AWAY_ALLOWED
+            if away or self._phone.wants_reset:
                 self._reset()
-            elif phone in self._places:
-                self._put(self._places[phone])
+            elif place:
+                self._put(place)
                 self._hold()
             self._notices = tuple(n for n in self._notices if not n["until_connected"])
             if away:
@@ -192,7 +202,7 @@ class LocationService:
 
     @property
     def _place(self):
-        return self._places.get(self._phone)
+        return self._phone.place if self._phone else None
 
     def _send(self, call, *args):
         try:
@@ -200,21 +210,20 @@ class LocationService:
         except Exception as e:
             print(f"[!] The iPhone did not take that: {e!r}")
             raise PhoneError() from e
-        self._heard[self._phone] = self._clock.now()
+        self._phone.heard = self._clock.now()
 
     def _put(self, place):
+        self._phone.is_real = False  # also when no answer comes, because it may still have arrived
         self._send(self._simulator.set, *place)
-        self._places[self._phone] = place
-        self._to_reset.discard(self._phone)
+        self._phone.place, self._phone.wants_reset = place, False
 
     def _reset(self):
         """Back to real GPS. Until the phone has confirmed it, or a new place is chosen, it gets no place by itself."""
-        self._to_reset.add(self._phone)
+        self._phone.wants_reset = True
         if self._simulator:
             self._send(self._simulator.clear)
-            self._to_reset.discard(self._phone)
-        self._places.pop(self._phone, None)
-        self._undo = None
+            self._phone.wants_reset, self._phone.is_real = False, True
+        self._phone.place = self._undo = None
 
     def _jump(self, place):
         before = self._place
@@ -223,8 +232,8 @@ class LocationService:
             self._undo = before
             now = self._clock.now()
             ends = now + cooldown_seconds(geo.distance(before, place) / 1000)
-            if ends > self._cooldown[1]:  # a short jump does not cut a longer wait short
-                self._cooldown = (now, ends)
+            if ends > self._phone.cooldown[1]:  # a short jump does not cut a longer wait short
+                self._phone.cooldown = (now, ends)
 
     # ── Taking turns ───────────────────────────────────────
 
@@ -261,52 +270,43 @@ class LocationService:
         """Send one place after another until the steps run out or something ends this movement.
 
         A place the phone did not take is sent again, so nothing is skipped and the last one counts too.
+        While it is paused the phone is held where it is, so its answers go on showing that it is there.
         """
-        holding = move.kind == "hold"
-        due = self._clock.now()
+        due, misses = self._clock.now(), 0
         for place, next_pause in steps:
-            misses = 0
-            while True:
+            taken = False
+            while not taken:
                 now = self._clock.now()
                 due = max(due + pause, now)
                 if self._clock.wait(move.stop, due - now):
                     return
-                while move.paused:
-                    self._still_here()
-                    if self._clock.wait(move.stop, STEP):
-                        return
-                    due = self._clock.now()
                 with self._lock:
                     if self._move is not move:
                         return
+                    holding = move.paused
+                    pause = HOLD_STEP if holding else max(next_pause, STEP)
                     try:
                         if holding:
-                            self._send(self._simulator.set, *place)
+                            self._send(self._simulator.set, *self._drift())
                         else:
                             self._put(place)
-                        break
+                            taken = True
+                        misses = 0
                     except PhoneError:
                         misses += 1
-                        if misses == (HOLD_MISSES_ALLOWED if holding else MISSES_ALLOWED):
-                            self._move = None
-                            if holding:
+                        if misses >= (HOLD_MISSES_ALLOWED if holding else MISSES_ALLOWED):
+                            self._end()
+                            if move.kind == "hold":
                                 self.report("The iPhone stopped answering. Press Warp to set the place again.", until_connected=True)
                             else:
                                 self.report(f"The iPhone stopped answering, so the {move.kind} stopped.")
                             return
-                pause = max(next_pause, STEP)
             pause = next_pause
         with self._lock:
             if self._move is move:
+                self._end()
                 self._route.completed = True
-                self._move = None
                 self._hold()
-
-    def _still_here(self):
-        """A paused phone is sent nothing, but it has not gone away. A gap means the computer slept, and then nobody knows."""
-        now = self._clock.now()
-        if now - self._heard.get(self._phone, 0) < 60:
-            self._heard[self._phone] = now
 
     def stop(self, kind):
         """Stop a route, a wander or the joystick, also one that has not begun yet. Leaves everything else alone."""
@@ -329,7 +329,7 @@ class LocationService:
             self._jump(place)
 
     def _check_phone(self, phone):
-        if phone and phone != self._phone:
+        if phone and (self._phone is None or phone != self._phone.udid):
             raise Problem("It is for another iPhone.")
 
     def undo(self):
@@ -347,20 +347,23 @@ class LocationService:
                 raise NoPhone()
             self._reset()
             if self._simulator is None:
-                raise NoPhone("Your iPhone is not connected. It goes back to its real location as soon as it is.")
+                raise NoPhone("Your iPhone is not connected. It goes back to its real location as soon as you connect it "
+                              "while the app is open.")
 
     def get_current(self):
         return as_dict(self._place)
 
     def _hold(self):
-        """Keep the phone where it is, with the small drift real GPS has."""
-        if self._simulator and self._place and self._phone not in self._to_reset:
-            self._start(Movement("hold"), self._hold_steps(self._place))
+        """Keep the phone where it is: a movement that stays paused before its first step."""
+        if self._simulator and self._place and not self._phone.wants_reset:
+            move = Movement("hold")
+            move.paused = True
+            self._start(move, [(self._place, 0)])
 
-    def _hold_steps(self, place):
-        while True:
-            metres, angle = random.uniform(1, 5), random.uniform(0, 2 * math.pi)
-            yield geo.offset(place, metres * math.cos(angle), metres * math.sin(angle)), HOLD_STEP
+    def _drift(self):
+        """A place close by. Real GPS is never quite still either."""
+        metres, angle = random.uniform(1, 5), random.uniform(0, 2 * math.pi)
+        return geo.offset(self._place, metres * math.cos(angle), metres * math.sin(angle))
 
     # ── Joystick ───────────────────────────────────────────
 
@@ -454,13 +457,14 @@ class LocationService:
 
     def status(self):
         """Never waits for the lock, so the page keeps answering while the phone is slow."""
-        move, route, now = self._move, self._route, self._clock.now()
-        began, ends = self._cooldown
+        move, route, phone, now = self._move, self._route, self._phone, self._clock.now()
+        began, ends = phone.cooldown if phone else (0, 0)
         return {
             "moving": move.kind if move and move.kind != "hold" else None,
             "location": self.get_current(),
+            "real": bool(phone and phone.is_real),
             "undo": as_dict(self._undo),
-            "route": route.status(bool(move and move.paused)) if route else None,
+            "route": route.status(bool(move and move.kind == "route" and move.paused)) if route else None,
             "cooldown": {
                 "active": ends > now,
                 "remaining_seconds": max(0, round(ends - now)),

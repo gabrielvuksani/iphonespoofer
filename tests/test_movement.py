@@ -196,7 +196,7 @@ def test_a_reset_without_the_phone_is_kept_for_its_return(service, bridge, clock
     service.set_location(*HOME)
     service.set_location(*PARIS)
     service.detach()
-    with pytest.raises(NoPhone, match="as soon as it is"):
+    with pytest.raises(NoPhone, match="as soon as you connect it while the app is open"):
         service.clear_location()
     state = service.status()
     assert state["location"] is None and state["undo"] is None
@@ -225,7 +225,7 @@ def test_a_reset_pressed_just_as_the_phone_goes_is_not_lost(service, monkeypatch
         if returns:
             service.clear_location()
         else:
-            with pytest.raises(NoPhone, match="as soon as it is"):
+            with pytest.raises(NoPhone, match="as soon as you connect it while the app is open"):
                 service.clear_location()
     if not returns:
         service.attach(back, bridge, "mine")
@@ -289,6 +289,49 @@ def test_a_long_pause_is_not_an_absence(service, bridge, clock):
     back = Phone()
     service.attach(back, bridge, "mine")
     assert back.sent[0] == tuple(here.values()) and back.cleared == 0
+
+
+def test_the_place_goes_after_exactly_ten_minutes(service, bridge, clock):
+    """The README promises it for less than 10 minutes."""
+    service.set_location(*PARIS)
+    service.detach()
+    clock.time += 600
+    back = Phone()
+    service.attach(back, bridge, "mine")
+    assert back.sent == [] and back.cleared == 1
+
+
+def sleep(clock, service, seconds):
+    """The computer sleeps: nothing runs, but the time passes."""
+    with service._lock:
+        clock.time += seconds
+
+
+def test_a_short_sleep_during_a_pause_is_not_an_absence(service, bridge, clock):
+    service.start_route(STREET, 5)
+    clock.run(service, 5)
+    service.pause_route(True)
+    sleep(clock, service, 90)
+    clock.run(service, 700)
+    here = service.get_current()
+    service.detach()
+    back = Phone()
+    service.attach(back, bridge, "mine")
+    assert back.sent[0] == tuple(here.values()) and back.cleared == 0
+
+
+def test_a_phone_that_went_away_while_paused_and_asleep_was_away(service, phone, bridge, clock):
+    service.start_route(STREET, 5)
+    clock.run(service, 5)
+    service.pause_route(True)
+    with service._lock:
+        clock.time += 700
+        phone.broken = True
+    clock.run(service, 5)
+    service.detach()
+    back = Phone()
+    service.attach(back, bridge, "mine")
+    assert back.sent == [] and back.cleared == 1
 
 
 def test_a_long_absence_is_told_once_the_phone_really_went_back(service, bridge, clock):
@@ -569,6 +612,48 @@ def test_the_same_phone_gets_its_place_back(service, bridge):
     assert service.get_current() == {"lat": 43.65, "lon": -79.38}
 
 
+def test_the_wait_belongs_to_the_phone_that_jumped(service, bridge, clock):
+    def left():
+        return service.status()["cooldown"]["remaining_seconds"]
+
+    service.set_location(*HOME)
+    service.set_location(*PARIS)
+    assert left() == 7200
+    service.attach(Phone(), bridge, "yours")
+    assert left() == 0 and not service.status()["cooldown"]["active"]
+    clock.run(service, 60)
+    service.set_location(40, -74)
+    service.set_location(40.04, -74)
+    assert left() == 120, "this one has its own"
+    service.attach(Phone(), bridge, "mine")
+    assert left() == 7140
+    service.set_location(PARIS[0] + 0.01, PARIS[1])
+    assert left() == 7140, "a short jump does not cut it short"
+
+
+def test_real_location_is_only_said_once_the_phone_confirmed_a_reset(service, phone, bridge):
+    def real():
+        return service.status()["real"]
+
+    assert not real(), "an older place can still be on a phone that was just connected"
+    service.set_location(*HOME)
+    phone.broken = True
+    with pytest.raises(PhoneError):
+        service.clear_location()
+    assert not real()
+    phone.broken = False
+    service.clear_location()
+    assert real()
+    service.attach(Phone(), bridge, "yours")
+    assert not real(), "this is another one"
+    service.attach(phone, bridge, "mine")
+    assert real()
+    phone.broken = True
+    with pytest.raises(PhoneError):
+        service.set_location(*HOME)
+    assert not real(), "without an answer nobody knows whether it went there"
+
+
 def test_another_phone_is_left_alone(service, phone, bridge, clock):
     service.set_location(*HOME)
     service.set_location(*PARIS)
@@ -632,9 +717,12 @@ def test_pause_and_resume(service, phone, clock):
     clock.run(service, 20)
     service.pause_route(True)
     clock.run(service, 1)
-    count, before = len(phone.sent), service.status()["route"]
+    here, count, before = tuple(service.get_current().values()), len(phone.sent), service.status()["route"]
     clock.run(service, 300)
-    assert before["paused"] and len(phone.sent) == count
+    held = phone.sent[count:]
+    assert before["paused"] and moving_now(service) == "route"
+    assert 190 <= len(held) <= 210 and all(near(p, here) for p in held), "it is held like at any other time"
+    assert tuple(service.get_current().values()) == here
     service.pause_route(False)
     clock.run(service, 10)
     after = service.status()["route"]
