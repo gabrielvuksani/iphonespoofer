@@ -1,4 +1,5 @@
 import json
+import os
 import re
 import threading
 import time
@@ -278,6 +279,23 @@ def test_export_in_the_window_really_saves(client, tmp_path, monkeypatch, wrap):
     monkeypatch.setattr(app, "save_file", lambda name, content: main_app.save_file(Window(wrap(target)), name, content))
     assert client.post("/api/gpx/export", json={"waypoints": POINTS}).json == {"saved": True}
     assert gpx.read(target.read_bytes())["waypoints"] == POINTS
+
+
+def test_a_failed_export_leaves_the_old_file_alone(client, tmp_path, monkeypatch):
+    target = tmp_path / "route.gpx"
+    target.write_text("the route from last week", encoding="utf-8")
+    monkeypatch.setattr(app, "save_file", lambda name, content: main_app.save_file(Window(str(target)), name, content))
+    real = os.fdopen
+
+    def full(*args, **kwargs):
+        file = real(*args, **kwargs)
+        file.write = lambda content: (_ for _ in ()).throw(OSError("no space left"))
+        return file
+
+    monkeypatch.setattr(os, "fdopen", full)
+    assert client.post("/api/gpx/export", json={"waypoints": POINTS}).status_code == 500
+    assert target.read_text(encoding="utf-8") == "the route from last week"
+    assert [f.name for f in tmp_path.iterdir()] == ["route.gpx"]
 
 
 def test_a_cancelled_or_failed_export_is_not_called_saved(client, tmp_path, monkeypatch):

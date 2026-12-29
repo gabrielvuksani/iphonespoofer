@@ -20,16 +20,20 @@ def _get_data_dir():
     return d
 
 
-def _write_json(path, data):
-    """Replace the file in one step, so a crash halfway never loses what was saved."""
+def replace_file(path, content):
+    """Write beside the file, then put it in place in one step, so a failure halfway never loses what was there."""
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), suffix=".tmp")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
+        with os.fdopen(fd, "wb") as f:
+            f.write(content)
         os.replace(tmp, path)
     except BaseException:
         os.unlink(tmp)
         raise
+
+
+def _write_json(path, data):
+    replace_file(path, json.dumps(data, indent=2).encode("utf-8"))
 
 
 DATA_DIR = _get_data_dir()

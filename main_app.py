@@ -34,8 +34,7 @@ def save_file(window, name, content):
         return False
     path = chosen if isinstance(chosen, str) else chosen[0]
     try:
-        with open(path, "wb") as f:
-            f.write(content)
+        storage.replace_file(path, content)
     except OSError as e:
         raise StorageError("Could not save the file there. Pick another folder and try again.") from e
     return True
