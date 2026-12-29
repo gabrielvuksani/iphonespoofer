@@ -70,7 +70,8 @@ if curl -s "$TUNNEL_URL" &>/dev/null; then
     echo "[+] Tunnel running"
 else
     echo "[*] Starting tunnel..."
-    "$VPYTHON" -B main_app.py --tunneld > "$TUNNEL_LOG" 2>&1 &
+    # It belongs to this script. The time is rounded up, or the script could seem to have begun after it asked.
+    "$VPYTHON" -B main_app.py --tunneld $$ $(($(date +%s) + 1)) > "$TUNNEL_LOG" 2>&1 &
     TUNNELD_PID=$!
     for _ in $(seq 1 30); do
         kill -0 "$TUNNELD_PID" 2>/dev/null || { cat "$TUNNEL_LOG" >&2; stop "The tunnel stopped. The reason is above."; }

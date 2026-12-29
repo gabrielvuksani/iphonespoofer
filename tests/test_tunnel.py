@@ -161,6 +161,41 @@ def cli(args, standalone_mode):
     while True:
         time.sleep(0.05)
 """
+
+# The library's tunnel is this server too, waiting for phones. It tidies up its network adapters in its last part.
+SERVER = """
+import contextlib, os, signal, socket, sys
+import uvicorn
+if sys.platform != "win32" and os.environ.get("AS_ON_WINDOWS"):
+    import tunnel_service
+    tunnel_service.IS_WINDOWS = True
+    os.kill = lambda pid, sig: os._exit(sig)    # what Windows does with every signal but its own two
+def cli(args, standalone_mode):
+    @contextlib.asynccontextmanager
+    async def lifespan(app):
+        print("up", os.getpid(), flush=True)
+        yield
+        print("tidied up", flush=True)
+    async def app(scope, receive, send):
+        async with lifespan(app):
+            await receive()
+            await send({"type": "lifespan.startup.complete"})
+            await receive()
+        await send({"type": "lifespan.shutdown.complete"})
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        uvicorn.Server(uvicorn.Config(app, lifespan="on", log_level="error")).run(sockets=[s])
+"""
+# Nothing at all wakes this one by itself.
+IDLE = """
+import os, threading
+def cli(args, standalone_mode):
+    print("up", os.getpid(), flush=True)
+    try:
+        threading.Event().wait()
+    finally:
+        print("tidied up", flush=True)
+"""
 STILL_THERE = 1.5   # seconds after which a tunnel that is going to stop would have stopped
 GONE_WITHIN = 10
 
@@ -175,6 +210,9 @@ def processes(tmp_path):
     (package / "remote.py").write_text(STAND_IN, encoding="utf-8")
     started = []
 
+    def pretend(stand_in):
+        (package / "remote.py").write_text(stand_in, encoding="utf-8")
+
     def start(*command, **more):
         env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(tmp_path), str(ROOT)]), **more}
         p = subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -186,7 +224,7 @@ def processes(tmp_path):
         started.append(psutil.Process(pid))
         return started[-1]
 
-    start.find = find
+    start.find, start.pretend = find, pretend
     yield start
     for p in started:
         with contextlib.suppress(psutil.NoSuchProcess):
@@ -252,8 +290,56 @@ def test_a_tunnel_that_does_not_listen_is_ended_anyway(processes):
     tunnel.wait(GONE_WITHIN)
 
 
+@pytest.mark.parametrize("windows", [False, True], ids=["as here", "as on Windows"])
+def test_the_tunnel_tidies_up_before_it_ends(processes, windows):
+    """Ended on the spot it would leave its network adapter behind, at every quit."""
+    processes.pretend(SERVER)
+    owner = app_like(processes)
+    time.sleep(0.05)
+    tunnel = processes(*command_for(owner.pid), **({"AS_ON_WINDOWS": "1"} if windows else {}))
+    assert is_up(tunnel)
+    owner.kill()
+    owner.wait()
+    tunnel.wait(tunnel_service.STOP_TIME / 2)   # by itself, long before the hard stop
+    assert "tidied up" in tunnel.stdout.read()
+
+
+@pytest.mark.skipif(tunnel_service.IS_WINDOWS, reason="macOS only")
+def test_a_tunnel_that_waits_for_nothing_wakes_up_to_stop(processes):
+    processes.pretend(IDLE)
+    owner = app_like(processes)
+    time.sleep(0.05)
+    tunnel = processes(*command_for(owner.pid))
+    assert is_up(tunnel)
+    owner.kill()
+    owner.wait()
+    tunnel.wait(tunnel_service.STOP_TIME / 2)
+    assert "tidied up" in tunnel.stdout.read()
+
+
+@pytest.mark.skipif(tunnel_service.IS_WINDOWS, reason="macOS only")
+@pytest.mark.parametrize("lives", [True, False])
+def test_the_tunnel_of_start_sh_belongs_to_that_script(processes, tmp_path, lives):
+    """The real line from the script. Its shell may be gone before Python has even started."""
+    line = next(x for x in (ROOT / "start.sh").read_text(encoding="utf-8").splitlines() if "--tunneld" in x)
+    slow = tmp_path / "python"
+    slow.write_text(f'#!/bin/sh\n[ -n "$LATE" ] && sleep 1\nexec "{sys.executable}" "$@"\n', encoding="utf-8")
+    slow.chmod(0o755)
+    log = tmp_path / "tunnel.log"
+    script = f'cd "{ROOT}"; VPYTHON="{slow}"; TUNNEL_LOG="{log}"\n{line}\necho $!\n' + ("sleep 60" if lives else "kill -9 $$")
+    shell = processes("/bin/bash", "-c", script, **({} if lives else {"LATE": "1"}))
+    tunnel = processes.find(int(shell.stdout.readline()))
+    if lives:
+        time.sleep(STILL_THERE)
+        assert log.read_text(encoding="utf-8").startswith("up") and tunnel.is_running()
+        shell.kill()
+    shell.wait()
+    tunnel.wait(GONE_WITHIN)
+    assert lives or "up" not in log.read_text(encoding="utf-8")
+
+
 def test_without_a_name_it_belongs_to_whoever_started_it(processes):
-    """How start.sh and build.sh start it."""
+    """How build.sh starts it."""
     script = f"import subprocess, sys, time; subprocess.Popen([sys.executable, {str(ROOT / 'main_app.py')!r}, '--tunneld']); time.sleep(60)"
     starter = processes(sys.executable, "-c", script)
     tunnel = processes.find(int(starter.stdout.readline().split()[1]))

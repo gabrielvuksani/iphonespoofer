@@ -122,8 +122,8 @@ def _start():
 
 
 def belong_to(args):
-    """End this tunnel when its app is gone. The app gives its process number and the time it asked.
-    Without those, as in start.sh, the tunnel belongs to whatever started it."""
+    """End this tunnel when its app is gone. The app, or start.sh, gives its process number and the time it asked.
+    Without those, as in build.sh, the tunnel belongs to whatever started it."""
     try:
         owner = psutil.Process(int(args[0]) if args else os.getppid())
         # Numbers are used again. A process that began after the app asked is not the app.
@@ -138,9 +138,17 @@ def belong_to(args):
 def _end_with(owner):
     while _is_there(owner):
         time.sleep(LOOK_EVERY)
-    os.kill(os.getpid(), signal.SIGINT)  # how the tunnel is asked to stop
+    _ask_to_stop()
     time.sleep(STOP_TIME)
     os._exit(1)
+
+
+def _ask_to_stop():
+    """What Ctrl+C does, so the tunnel can take away the network adapters it made."""
+    if IS_WINDOWS:
+        signal.raise_signal(signal.SIGINT)      # there, os.kill would end it on the spot
+    else:
+        os.kill(os.getpid(), signal.SIGINT)     # and here, only this wakes a tunnel that is waiting
 
 
 def _is_there(process):
