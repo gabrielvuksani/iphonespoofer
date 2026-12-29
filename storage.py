@@ -20,12 +20,15 @@ def _get_data_dir():
     return d
 
 
-def replace_file(path, content):
-    """Write beside the file, then put it in place in one step, so a failure halfway never loses what was there."""
+def replace_file(path, content, for_others=False):
+    """Write beside the file, then put it in place in one step, so a failure halfway never loses what was there.
+    Only the person themselves can open it, unless it is for others too."""
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), suffix=".tmp")
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(content)
+        if for_others:
+            os.chmod(tmp, 0o644)
         os.replace(tmp, path)
     except BaseException:
         os.unlink(tmp)

@@ -14,6 +14,7 @@ import gpx
 import location_service
 import main_app
 import storage
+import tunnel_service
 from conftest import Phone
 from errors import Problem
 
@@ -427,6 +428,8 @@ def test_export_in_the_window_really_saves(client, tmp_path, monkeypatch, wrap):
     monkeypatch.setattr(app, "save_file", lambda name, content: main_app.save_file(Window(wrap(target)), name, content))
     assert client.post("/api/gpx/export", json={"waypoints": POINTS}).json == {"saved": True}
     assert gpx.read(target.read_bytes())["waypoints"] == POINTS
+    if not tunnel_service.IS_WINDOWS:
+        assert target.stat().st_mode & 0o777 == 0o644, "a file someone exports can be shared like any other"
 
 
 def test_a_failed_export_leaves_the_old_file_alone(client, tmp_path, monkeypatch):
