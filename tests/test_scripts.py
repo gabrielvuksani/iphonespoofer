@@ -72,3 +72,14 @@ def test_a_failed_step_stops_the_build(tmp_path, breaks, message):
 def test_start_says_it_needs_sudo():
     result = subprocess.run(["/bin/bash", str(ROOT / "start.sh")], capture_output=True, text=True, timeout=30)
     assert result.returncode == 1 and "sudo ./start.sh" in result.stderr
+
+
+@pytest.mark.parametrize("name", ["start.bat", "build_windows.bat"])
+def test_windows_scripts_work_in_their_own_folder(name):
+    """Started as an administrator or from elsewhere they begin in another folder, and one of them deletes there."""
+    lines = [line.strip() for line in (ROOT / name).read_text(encoding="utf-8").splitlines()]
+    steps = [line for line in lines if line and not line.startswith("::")]
+    assert steps[:3] == ["@echo off", "setlocal", 'cd /d "%~dp0"']
+    assert steps[3].startswith("if errorlevel 1")
+    made = steps.index("%PYTHON% -m venv .venv")
+    assert steps[made + 1].startswith("if errorlevel 1")

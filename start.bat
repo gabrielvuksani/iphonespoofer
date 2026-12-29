@@ -1,5 +1,11 @@
 @echo off
 setlocal
+cd /d "%~dp0"
+if errorlevel 1 (
+    echo [!] Could not open the folder this script is in.
+    pause
+    exit /b 1
+)
 
 echo ==================================================
 echo   iPhone Location Spoofer (Windows Dev Mode)
@@ -27,6 +33,11 @@ set "VPYTHON=.venv\Scripts\python.exe"
 if not exist "%VPYTHON%" (
     echo [*] Creating virtual environment...
     %PYTHON% -m venv .venv
+    if errorlevel 1 (
+        echo [!] Could not create the .venv folder. The reason is above.
+        pause
+        exit /b 1
+    )
 )
 echo [*] Installing dependencies...
 "%VPYTHON%" -m pip install --disable-pip-version-check --no-cache-dir -q -r requirements.txt
@@ -34,15 +45,6 @@ if errorlevel 1 (
     echo [!] Could not install what the app needs. The reason is above.
     pause
     exit /b 1
-)
-
-:: ── iTunes check ─────────────────────────────────────
-where /q iTunes 2>nul
-if errorlevel 1 (
-    echo.
-    echo [!] iTunes not found. iTunes is required on Windows for USB device communication.
-    echo     Download from: https://www.apple.com/itunes/
-    echo.
 )
 
 :: ── Check port ───────────────────────────────────────

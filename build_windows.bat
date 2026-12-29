@@ -1,5 +1,11 @@
 @echo off
 setlocal
+cd /d "%~dp0"
+if errorlevel 1 (
+    echo [!] Could not open the folder this script is in.
+    pause
+    exit /b 1
+)
 
 set "APP_NAME=iPhone Spoofer"
 set /p VERSION=<VERSION
@@ -28,6 +34,11 @@ set "VPYTHON=.venv\Scripts\python.exe"
 if not exist "%VPYTHON%" (
     echo [1/4] Creating virtual environment...
     %PYTHON% -m venv .venv
+    if errorlevel 1 (
+        echo [!] Could not create the .venv folder. The reason is above.
+        pause
+        exit /b 1
+    )
 )
 echo [2/4] Installing dependencies...
 "%VPYTHON%" -m pip install --disable-pip-version-check --no-cache-dir -q -r requirements.txt pyinstaller
