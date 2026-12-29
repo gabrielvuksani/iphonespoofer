@@ -118,8 +118,11 @@ async function change(method, path, body) {
 const get = path => request("GET", path);
 const post = (path, body) => change("POST", path, body);
 const remove = (path, body) => change("DELETE", path, body);
-/** A command that moves a phone says which one this page shows, so another one is never moved instead. */
-const command = (path, body, phone = shown?.target ?? null) => post(path, { ...body, phone });
+/** A command says which phone this page shows, so another one is never moved instead. It also says when it was given:
+    the app obeys the commands of a page in this order, even when a later one gets there first. */
+const PAGE = String(Math.random());
+let turn = 0;
+const command = (path, body, { phone = shown?.target ?? null, given = ++turn } = {}) => post(path, { ...body, phone, page: PAGE, turn: given });
 
 /** Do what someone asked for, and say so if it did not work. */
 async function attempt(action) {
@@ -158,7 +161,7 @@ document.addEventListener("DOMContentLoaded", () => {
     $("btn-gpx-import").addEventListener("click", () => $("gpx-file").click());
     $("gpx-file").addEventListener("change", () => attempt(importGPX));
     onClick("btn-wander-start", startWander);
-    onClick("btn-wander-stop", async () => { await post("/api/wander/stop"); toast("Wander stopped"); });
+    onClick("btn-wander-stop", async () => { await command("/api/wander/stop"); toast("Wander stopped"); });
     onClick("btn-circular", makeCircle);
     onClick("btn-clear-recent", async () => { await remove("/api/history"); await loadRecent(); toast("History deleted"); });
 
@@ -917,7 +920,7 @@ async function startRoute() {
 }
 
 async function stopRoute() {
-    await post("/api/route/stop");
+    await command("/api/route/stop");
     starting = null;
 }
 
@@ -934,7 +937,7 @@ async function showCurrentRoute() {
     const old = route;
     try {
         const current = await get("/api/route");
-        if (route !== old || starting || ![shown.lookup?.id, shown.moving && shown.route?.id].includes(current.id)) return;
+        if (route !== old || starting || ![shown.lookup?.id, shown.moving === "route" && shown.route.id].includes(current.id)) return;
         if (current.id !== old.id) {
             useSettings(current.speed_kmh, current.mode);
             $("speed-randomize").checked = current.vary_speed;
@@ -995,8 +998,9 @@ const KEYS = { w: "n", a: "w", s: "s", d: "e", arrowup: "n", arrowdown: "s", arr
 const heldKeys = new Set();
 let heldPad = null;
 let padPointer = null;          // the finger or mouse button that went down on the pad
-let wantedDirection = null, sentDirection = null, steering = false;
-let press = null;               // one press, from the first key down to the last one up: its id and the phone it is for
+// What is held, and when that changed. One press goes from the first key down to the last one up, for the phone shown then.
+let wanted = { direction: null }, sent = wanted;
+let steering = false;
 const STILL_HELD_EVERY = 500;   // the app ends steering by itself soon after this stops coming
 
 function setUpSteering() {
@@ -1029,7 +1033,7 @@ function setUpSteering() {
         padPointer = null;
         press(null);
     }));
-    onClick("btn-joy-stop", () => { letGo(); return post("/api/joystick/stop"); });
+    onClick("btn-joy-stop", () => { letGo(); return command("/api/joystick/stop"); });
     document.addEventListener("keyup", e => { if (heldKeys.delete(e.key.toLowerCase())) steer(); });
     window.addEventListener("blur", letGo);
     setInterval(sayStillHeld, STILL_HELD_EVERY);
@@ -1037,9 +1041,20 @@ function setUpSteering() {
 
 /** Let go of every key and button, as when the window loses focus and will not see them released. */
 function letGo() {
+    dropKeys();
+    steer();
+}
+
+/** The same without a message, when the app has already ended it. Something newer may be moving the phone. */
+function forgetPress() {
+    dropKeys();
+    look();
+    sent = wanted;
+}
+
+function dropKeys() {
     heldKeys.clear();
     heldPad = padPointer = null;
-    steer();
 }
 
 function heldDirection() {
@@ -1049,44 +1064,47 @@ function heldDirection() {
     return ns + ew || null;
 }
 
-/** Tell the phone the direction being held. One message at a time, so a stop can never overtake its start. */
+/** Look at what is held now. A change counts from this moment, however long its message has to wait. */
+function look() {
+    const direction = heldDirection();
+    if (direction !== wanted.direction) {
+        const press = wanted.direction ? wanted.press : { id: String(Math.random()), phone: shown?.target ?? null };
+        wanted = { direction, press, given: ++turn };
+        turn++; // kept for the stop, in case this fails
+    }
+    document.querySelectorAll(".joy-btn").forEach(b => b.classList.toggle("active", b.dataset.dir === direction));
+}
+
+/** Tell the phone the direction being held, one message at a time. */
 async function steer() {
-    wantedDirection = heldDirection();
-    document.querySelectorAll(".joy-btn").forEach(b => b.classList.toggle("active", b.dataset.dir === wantedDirection));
+    look();
     if (steering) return;
     steering = true;
-    try {
-        while (wantedDirection !== sentDirection) {
-            const direction = wantedDirection;
-            if (direction) {
-                press ??= { id: String(Math.random()), phone: shown?.target ?? null };
-                await command("/api/joystick/move", { direction, speed: speed(), press: press.id }, press.phone);
-            } else await post("/api/joystick/stop", { press: press.id });
-            sentDirection = direction;
-            if (!direction) press = null;
+    while (sent !== wanted) {
+        const { direction, press, given } = sent = wanted;
+        try {
+            if (direction) await command("/api/joystick/move", { direction, speed: speed(), press: press.id }, { phone: press.phone, given });
+            else await command("/api/joystick/stop", { press: press.id }, { given });
             refresh();
+        } catch (e) {
+            // It may have arrived all the same. It is not tried again in a loop, so whoever still holds on has to press again.
+            if (direction) command("/api/joystick/stop", { press: press.id }, { given: given + 1 }).catch(() => {});
+            if (sent === wanted) forgetPress();
+            if (!e.skipped) toast(e.message, "error");
         }
-    } catch (e) {
-        // It may have arrived all the same. It is not tried again in a loop, so whoever still holds on has to press again.
-        post("/api/joystick/stop", { press: press.id }).catch(() => {});
-        press = sentDirection = null;
-        letGo();
-        if (!e.skipped) toast(e.message, "error");
-    } finally {
-        steering = false;
     }
+    steering = false;
 }
 
 /** Without this the app stops steering, as when this page is closed or hangs. */
 async function sayStillHeld() {
-    const mine = press;
-    if (!mine || !wantedDirection) return;
+    const { direction, press } = wanted;
+    if (!direction) return;
     try {
-        await request("POST", "/api/joystick/hold", { press: mine.id });
+        await request("POST", "/api/joystick/hold", { press: press.id });
     } catch (e) {
-        if (!e.answered || steering || press !== mine) return;
-        press = sentDirection = null; // it is over, and something newer may be moving the phone
-        letGo();
+        if (!e.answered || steering || wanted.press !== press) return;
+        forgetPress();
         if (!e.skipped) toast(e.message, "error");
     }
 }

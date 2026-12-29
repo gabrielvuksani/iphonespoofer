@@ -5,7 +5,7 @@ import time
 
 import requests as http_requests
 
-from errors import LookupFailed
+from errors import LookupFailed, Superseded
 
 
 def get(url, params=None, timeout=5):
@@ -20,19 +20,22 @@ class Service:
         self._free = 0
         self._lock = threading.Lock()
 
-    def _next_turn(self):
-        with self._lock:
-            turn = max(time.monotonic(), self._free)
-            self._free = turn + self._gap
-            return turn
+    def _wait(self, called_off):
+        """Take a turn, but only once it is there. So a question that is called off while it waits is never sent, and takes none."""
+        while True:
+            with self._lock:
+                now = time.monotonic()
+                if called_off.is_set():
+                    raise Superseded()
+                if now >= self._free:
+                    self._free = now + self._gap
+                    return
+                left = self._free - now
+            called_off.wait(left)
 
-    def _wait(self):
-        turn = self._next_turn()
-        time.sleep(max(0, turn - time.monotonic()))
-
-    def ask(self, path="", params=None, timeout=5):
+    def ask(self, path="", params=None, timeout=5, called_off=None):
         """What it says, as a dictionary. That can also be why it cannot help."""
-        self._wait()
+        self._wait(called_off or threading.Event())
         try:
             answer = get(self._url + path, params, timeout)
         except http_requests.RequestException as e:

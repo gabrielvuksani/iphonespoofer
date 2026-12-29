@@ -24,7 +24,7 @@ real_find_roads = location_service.find_roads
 @pytest.fixture(autouse=True)
 def roads(monkeypatch):
     """Directions come back as the same points, unless a test replaces this."""
-    monkeypatch.setattr(location_service, "find_roads", lambda points: points)
+    monkeypatch.setattr(location_service, "find_roads", lambda points, called_off: points)
 
 
 @pytest.fixture(autouse=True)
@@ -498,7 +498,7 @@ def test_a_stop_that_arrives_first_still_wins(service, phone, clock):
 def test_directions_that_come_back_late_are_thrown_away(service, phone, clock, monkeypatch, newer, expected):
     asked, answer = threading.Event(), threading.Event()
 
-    def slow(points):
+    def slow(points, called_off):
         asked.set()
         answer.wait(5)
         return points
@@ -531,7 +531,7 @@ def test_directions_that_come_back_late_are_thrown_away(service, phone, clock, m
 def test_stopping_something_else_leaves_directions_alone(service, monkeypatch):
     service.set_location(*HOME)
 
-    def look(points):
+    def look(points, called_off):
         service.stop("joystick")
         return points
 
@@ -743,6 +743,7 @@ COMMANDS = {
     "joystick": lambda s, phone: s.start_joystick("n", 5, press="other", phone=phone),
     "route": lambda s, phone: s.start_route(STREET, 5, phone=phone),
     "wander": lambda s, phone: s.start_wander(*ROME, 200, 5, phone=phone),
+    "pause": lambda s, phone: s.pause_route(True, phone=phone),
     "resume": lambda s, phone: s.pause_route(False, phone=phone),
 }
 
@@ -766,34 +767,56 @@ def test_a_command_for_another_phone_changes_nothing(service, phone, clock, comm
     assert all(near(p, PARIS, 50) for p in phone.sent[-3:])
 
 
-@pytest.mark.parametrize("command", [c for c in COMMANDS if c != "resume"])
+class SwitchFirst:
+    """The lock of the service. Before a command gets it, something else has its turn."""
+
+    def __init__(self, service, meanwhile):
+        self.service, self.real, self.meanwhile = service, service._lock, meanwhile
+
+    def __enter__(self):
+        self.service._lock = self.real
+        self.meanwhile()
+        return self.real.__enter__()
+
+    def __exit__(self, *about):
+        return self.real.__exit__(*about)
+
+
+@pytest.mark.parametrize("command", COMMANDS)
 def test_a_phone_switched_while_a_command_waits_is_not_moved(service, bridge, clock, command):
     """The page showed one phone, and by the time it is this command's turn another one is connected."""
     service.set_location(*HOME)
     service.set_location(*PARIS)
-    yours, outcome = Phone(), []
+    yours = Phone()
 
-    def ask():
-        try:
-            COMMANDS[command](service, "mine")
-        except OtherPhone:
-            outcome.append("told")
-
-    real = service._turn
-
-    def switched_first(*args, **kwargs):
+    def switch():
         service.attach(yours, bridge, "yours")
-        return real(*args, **kwargs)
+        service.start_route(FAR, 5, phone="yours")
+        if command == "resume":
+            service.pause_route(True, phone="yours")
 
-    service._turn = switched_first
-    ask()
-    service._turn = real
+    service._lock = SwitchFirst(service, switch)
+    with pytest.raises(OtherPhone):
+        COMMANDS[command](service, "mine")
+    state = service.status()
+    assert state["moving"] == "route" and state["route"]["paused"] == (command == "resume")
     clock.run(service, 3)
-    assert outcome == ["told"] and yours.sent == [] and yours.cleared == 0
+    assert yours.cleared == 0 and all(near(p, PARIS, 50) for p in yours.sent)
+
+
+@pytest.mark.parametrize("kind", STARTS)
+def test_a_stop_that_waits_for_the_phone_leaves_what_began_meanwhile_alone(service, kind):
+    service.set_location(*HOME)
+    STARTS[kind](service)
+    service._lock = SwitchFirst(service, lambda: STARTS[kind](service))
+    service.stop(kind)
+    assert moving_now(service) == kind
+    service.stop(kind)
+    assert moving_now(service) is None
 
 
 def test_a_refused_command_does_not_call_off_one_that_is_waiting(service, monkeypatch):
-    def look(points):
+    def look(points, called_off):
         with pytest.raises(OtherPhone):
             service.set_location(*ROME, phone="yours")
         return points
@@ -818,7 +841,7 @@ def test_the_status_names_the_phone_it_is_about(service, bridge, clock):
 def test_directions_for_one_phone_never_move_another(service, bridge, monkeypatch, clock):
     yours = Phone()
 
-    def look(points):
+    def look(points, called_off):
         service.attach(yours, bridge, "yours")
         return points
 
@@ -911,7 +934,7 @@ def test_a_slow_answer_does_not_make_the_phone_race(service, phone, clock):
 
 
 def test_a_recorded_track_is_followed_as_it_is(service, phone, clock, monkeypatch):
-    def refuse(points):
+    def refuse(points, called_off):
         raise AssertionError("a track needs no directions")
 
     monkeypatch.setattr(location_service, "find_roads", refuse)
@@ -925,7 +948,7 @@ def test_a_recorded_track_is_followed_as_it_is(service, phone, clock, monkeypatc
 def test_too_many_stops_are_refused_before_anything_changes(service, phone, clock, monkeypatch, count, mode, limit):
     """Length is no proof of a recorded track. Without roads the phone would cross whatever lies between."""
     service.start_route(STREET, 5)
-    monkeypatch.setattr(location_service, "find_roads", lambda points: pytest.fail("asked for too many"))
+    monkeypatch.setattr(location_service, "find_roads", lambda points, called_off: pytest.fail("asked for too many"))
     points = [{"lat": 40 + n / 1000, "lng": -74.0} for n in range(count)]
     with pytest.raises(Problem, match=f"{count} points.* {limit}"):
         service.start_route(points, 5, mode=mode)
@@ -1046,7 +1069,7 @@ def test_the_running_route_can_be_drawn_again(service, clock):
 
 def looking_up(service, monkeypatch, meanwhile, ends=None):
     """Start a route, and do something while its roads are being looked up."""
-    def look(points):
+    def look(points, called_off):
         meanwhile()
         if ends:
             raise ends
@@ -1086,6 +1109,86 @@ def test_a_lookup_that_fails_tells_why_also_to_a_page_that_did_not_ask(service, 
         service.running_route()
     service.set_location(*HOME)
     assert service.status()["lookup"] is None, "something newer was asked for"
+
+
+CALLED_OFF = {
+    "stop": lambda s: s.stop("route"),
+    "warp": lambda s: s.set_location(*PARIS),
+    "reset": lambda s: s.clear_location(),
+    "wander": lambda s: s.start_wander(*HOME, 200, 5),
+    "a lost connection": lambda s: s.detach(),
+}
+
+
+@pytest.mark.parametrize("newer", CALLED_OFF)
+def test_a_lookup_that_was_called_off_fails_without_a_word(service, monkeypatch, newer):
+    """The road service gives up seconds later. Nobody is waiting for that any more."""
+    service.set_location(*HOME)
+    with pytest.raises(Superseded):
+        looking_up(service, monkeypatch, lambda: CALLED_OFF[newer](service), ends=LookupFailed("No road goes there."))
+    assert service.status()["lookup"] is None
+
+
+def test_a_failed_lookup_is_gone_after_stop(service, monkeypatch):
+    with pytest.raises(LookupFailed):
+        looking_up(service, monkeypatch, lambda: None, ends=LookupFailed("No road goes there."))
+    service.stop("route")
+    assert service.status()["lookup"] is None
+
+
+@pytest.mark.parametrize("minutes", [0.1, 11])
+def test_a_lookup_ends_with_the_connection_and_says_so(service, bridge, monkeypatch, clock, minutes):
+    """Its roads arrive after the same phone is back."""
+    service.set_location(*HOME)
+    back = Phone()
+
+    def reconnect():
+        service.detach()
+        said.extend(n["text"] for n in service.status()["notices"])
+        clock.time += minutes * 60
+        service.attach(back, bridge, "mine")
+
+    said = []
+    with pytest.raises(Superseded):
+        looking_up(service, monkeypatch, reconnect)
+    clock.run(service, 5)
+    assert said == ["The connection to the iPhone was interrupted, so the route stopped."]
+    assert moving_now(service) is None and all(near(p, HOME) for p in back.sent)
+    assert (back.sent[:1], back.cleared) == (([HOME], 0) if minutes < 10 else ([], 1))
+
+
+def test_a_reset_survives_the_connection_a_lookup_does_not(service, bridge, monkeypatch):
+    service.set_location(*HOME)
+    back = Phone()
+
+    def reset_without_the_phone():
+        service.detach()
+        with pytest.raises(NoPhone):
+            service.clear_location()
+        service.attach(back, bridge, "mine")
+
+    with pytest.raises(Superseded):
+        looking_up(service, monkeypatch, reset_without_the_phone)
+    assert back.sent == [] and back.cleared == 1 and service.status()["real"]
+
+
+def test_everything_that_ends_with_the_connection_is_named(service, monkeypatch):
+    service.set_location(*HOME)
+    service.start_wander(*HOME, 200, 5)
+    with pytest.raises(Superseded):
+        looking_up(service, monkeypatch, service.detach)
+    assert [n["text"] for n in service.status()["notices"]] == [
+        "The connection to the iPhone was interrupted, so the wander and the route stopped."]
+
+
+def test_a_key_that_cannot_steer_leaves_a_lookup_alone(service, monkeypatch):
+    """Before the first place there is nothing to steer from."""
+    def press():
+        with pytest.raises(Problem, match="Set a place first"):
+            service.start_joystick("n", 5, press="key")
+
+    looking_up(service, monkeypatch, press)
+    assert moving_now(service) == "route"
 
 
 def test_a_lookup_beside_a_running_route(service, monkeypatch, clock):
@@ -1234,6 +1337,45 @@ def test_a_phone_that_takes_seconds_to_answer_does_not_end_a_held_key(service, p
     phone.set = real
 
 
+def test_a_missed_step_is_not_sent_again_after_the_page_went_quiet(service, phone, clock):
+    """The page goes away during one slow step that fails. Its key is not held any more when that is noticed."""
+    service.set_location(*HOME)
+    clock.run(service, 1)
+    real, tried = phone.set, []
+
+    async def slow_and_then_fine(lat, lon):
+        tried.append((lat, lon))
+        if len(tried) == 1:
+            clock.page = lambda: None
+            clock.time += 4
+            raise OSError("no answer")
+        await real(lat, lon)
+
+    phone.set = slow_and_then_fine
+    service.start_joystick("n", 300, press="key")
+    clock.run(service, 20)
+    assert geo.distance(tried[0], HOME) == pytest.approx(16.7, abs=0.2)
+    assert tried[0] not in phone.sent and all(near(p, HOME) for p in phone.sent)
+    assert moving_now(service) is None and service.get_current() == {"lat": HOME[0], "lon": HOME[1]}
+    assert len(tried) > 5, "it is held where it was"
+
+
+def test_a_missed_step_is_sent_again_while_the_key_is_held(service, phone, clock):
+    service.set_location(*HOME)
+    real, tried = phone.set, []
+
+    async def fails_once(lat, lon):
+        tried.append((lat, lon))
+        if len(tried) == 1:
+            raise OSError("no answer")
+        await real(lat, lon)
+
+    phone.set = fails_once
+    service.start_joystick("n", 36, press="key")
+    clock.run(service, 5)
+    assert tried[0] == tried[1] == phone.sent[1] and moving_now(service) == "joystick"
+
+
 def test_a_late_stop_leaves_a_newer_press_alone(service, clock):
     service.set_location(*HOME)
     service.start_joystick("n", 5, press="first")
@@ -1242,15 +1384,6 @@ def test_a_late_stop_leaves_a_newer_press_alone(service, clock):
     clock.run(service, 5)
     assert moving_now(service) == "joystick"
     service.stop("joystick", press="key")
-    assert moving_now(service) is None
-
-
-def test_a_press_that_is_already_over_does_not_begin(service, clock):
-    """Its message was held up, and the stop got there first."""
-    service.set_location(*HOME)
-    service.stop("joystick", press="key")
-    with pytest.raises(Superseded):
-        service.start_joystick("n", 5, press="key")
     assert moving_now(service) is None
 
 
@@ -1309,7 +1442,7 @@ def road_service(monkeypatch):
         return seen.reply
 
     monkeypatch.setattr(outside.http_requests, "get", get)
-    monkeypatch.setattr(outside.osrm, "_wait", lambda: None)
+    monkeypatch.setattr(outside.osrm, "_gap", 0)
     return seen
 
 
@@ -1324,7 +1457,7 @@ def test_a_road_far_from_the_points_is_not_used(road_service):
     """The road service goes to the nearest road however far that is, unless it is told not to."""
     road_service.reply = replies({"code": "NoSegment", "message": "Could not find a matching segment"}, 400)
     with pytest.raises(LookupFailed, match="closer to a road"):
-        real_find_roads([(0, -30), (0, -31)])
+        real_find_roads([(0, -30), (0, -31)], threading.Event())
     params, headers = road_service.asked[0]
     assert params["radiuses"] == "2000;2000" and headers["User-Agent"].startswith("iPhoneSpoofer")
 
@@ -1338,9 +1471,63 @@ def test_a_road_far_from_the_points_is_not_used(road_service):
 def test_trouble_at_the_road_service_is_not_blamed_on_the_points(road_service, reply, says):
     road_service.reply = reply
     with pytest.raises(LookupFailed, match=says):
-        real_find_roads([(0, -30), (0, -31)])
+        real_find_roads([(0, -30), (0, -31)], threading.Event())
+
+
+@pytest.mark.parametrize("routes", [
+    [], None, [{}], [{"geometry": {"coordinates": []}}], [{"geometry": {"coordinates": [[-74]]}}],
+    [{"geometry": {"coordinates": [[-74, 40], [-74, 95]]}}], [{"geometry": {"coordinates": [[-74, 40], ["x", 40]]}}],
+])
+def test_an_answer_without_a_usable_route_is_trouble_at_the_service(road_service, routes):
+    """Whatever it says is on the map, or it never gets to the phone."""
+    road_service.reply = replies({"code": "Ok", "routes": routes})
+    with pytest.raises(LookupFailed, match="Wait a minute"):
+        real_find_roads([(0, -30), (0, -31)], threading.Event())
+
+
+def test_a_lookup_that_was_called_off_is_never_sent(service, clock, monkeypatch):
+    """Three times start and stop while the service hangs. Its rules leave a second between two questions."""
+    monkeypatch.setattr(location_service, "find_roads", real_find_roads)
+    monkeypatch.setattr(outside.osrm, "_gap", 0.3)
+    monkeypatch.setattr(outside.osrm, "_free", 0)
+    asked, answers = [], threading.Event()
+
+    def get(url, **about):
+        asked.append((time.monotonic(), url.rsplit("/", 1)[1]))
+        if len(asked) == 1:
+            answers.wait(5)
+        lines = [[float(n) for n in point.split(",")] for point in asked[-1][1].split(";")]
+        return replies({"code": "Ok", "routes": [{"geometry": {"coordinates": lines}}]})
+
+    monkeypatch.setattr(outside.http_requests, "get", get)
+    outcome = []
+
+    def start(lat):
+        try:
+            outcome.append(service.start_route([{"lat": lat, "lng": 1}, {"lat": lat + 0.1, "lng": 1}], 5)["id"])
+        except Superseded:
+            outcome.append("skipped")
+
+    waiting = []
+    for lat in (10, 20, 30):
+        waiting.append(threading.Thread(target=start, args=(lat,)))
+        waiting[-1].start()
+        time.sleep(0.03)
+        before = time.monotonic()
+        service.stop("route")
+        assert time.monotonic() - before < 0.25, "Stop does not wait for the service"
+        assert service.status()["lookup"] is None
+    began = time.monotonic()
+    start(40)
+    assert [url[:8] for _, url in asked] == ["1.000000", "1.000000"] and "40.0" in asked[1][1], "the two in between never left"
+    assert asked[1][0] - asked[0][0] > 0.25 and time.monotonic() - began < 1, "and they cost the next one no time"
+    assert moving_now(service) == "route" and outcome.count("skipped") == 2
+    answers.set()
+    for each in waiting:
+        each.join(5)
+    assert outcome.count("skipped") == 3 and near(tuple(service.get_current().values()), (40, 1), 50)
 
 
 def test_a_path_along_roads(road_service):
     road_service.reply = replies({"code": "Ok", "routes": [{"geometry": {"coordinates": [[-74, 40], [-74, 40.01]]}}]})
-    assert real_find_roads([(40, -74), (40.01, -74)]) == [(40, -74), (40.01, -74)]
+    assert real_find_roads([(40, -74), (40.01, -74)], threading.Event()) == [(40, -74), (40.01, -74)]

@@ -50,7 +50,7 @@ def connected(client, phone, bridge, monkeypatch):
     """The app with a stand-in phone attached."""
     location = location_service.LocationService()
     monkeypatch.setattr(app.connection, "location", location)
-    monkeypatch.setattr(location_service, "find_roads", lambda points: points)
+    monkeypatch.setattr(location_service, "find_roads", lambda points, called_off: points)
     location.attach(phone, bridge, "mine")
     client.shows = "mine"
     yield client
@@ -316,7 +316,7 @@ def notices(client):
 
 MOVES = {
     "/api/location/set": {"lat": 1, "lon": 2}, "/api/location/undo": {}, "/api/location/clear": {},
-    "/api/joystick/move": {"direction": "n", "speed": 5, "press": "1"}, "/api/route/resume": {},
+    "/api/joystick/move": {"direction": "n", "speed": 5, "press": "1"}, "/api/route/resume": {}, "/api/route/pause": {},
     "/api/route/start": {"waypoints": [{"lat": 1, "lng": 2}, {"lat": 3, "lng": 4}], "speed": 5},
     "/api/wander/start": {"lat": 1, "lon": 2, "radius": 100, "speed": 5}, "/api/profiles/load": {"name": "Home"},
 }
@@ -364,9 +364,9 @@ def test_a_phone_switched_at_the_last_moment_is_not_moved(connected, in_use, mon
     location, yours = app.connection.location, Phone()
     real = location._arrive
 
-    def switch_first(kind, phone):
+    def switch_first(*about):
         monkeypatch.setattr(location, "_arrive", real)
-        move = real(kind, phone)
+        move = real(*about)
         in_use("yours", yours)
         return move
 
@@ -525,7 +525,7 @@ def test_a_running_route_can_be_asked_for(connected):
 
 
 def test_a_circle_is_walked_as_it_is_drawn(connected, monkeypatch):
-    monkeypatch.setattr(location_service, "find_roads", lambda points: pytest.fail("a circle needs no roads"))
+    monkeypatch.setattr(location_service, "find_roads", lambda points, called_off: pytest.fail("a circle needs no roads"))
     circle = connected.post("/api/route/circular", json={"lat": 40, "lon": -74, "radius": 200}).json
     started = connected.post("/api/route/start", json={**circle, "speed": 5}).json
     assert started["distance_km"] == pytest.approx(1.25, abs=0.01)

@@ -59,24 +59,46 @@ def cooldown_seconds(km):
     return next((seconds for limit, seconds in COOLDOWN_TABLE if km <= limit), 7200)
 
 
-def find_roads(points):
-    """A path along real roads through the points."""
+def find_roads(points, called_off):
+    """A path along real roads through the points. Nothing is asked any more once it is called off."""
     stops = ";".join(f"{lon:.6f},{lat:.6f}" for lat, lon in points)
-    found = outside.osrm.ask(stops, timeout=15, params={
+    found = outside.osrm.ask(stops, timeout=15, called_off=called_off, params={
         "geometries": "geojson", "overview": "full", "radiuses": ";".join([str(ROAD_WITHIN)] * len(points))})
     if found.get("code") in ("NoSegment", "NoRoute"):
         raise LookupFailed("No road goes through those points. Move them closer to a road and try again.")
-    if found.get("code") != "Ok":
+    try:
+        path = [geo.check_place(lat, lon) for lon, lat in found["routes"][0]["geometry"]["coordinates"]]
+    except (LookupError, TypeError, ValueError, Problem):
+        path = []
+    if len(path) < 2:
         raise outside.osrm.trouble()
-    return [(lat, lon) for lon, lat in found["routes"][0]["geometry"]["coordinates"]]
+    return path
+
+
+class Order:
+    """When a command was given. A page numbers its own, because a later one can arrive first.
+    Between two pages the one that arrived first counts as the earlier one, also when it takes longer to read."""
+
+    _arrivals = count(1)
+
+    def __init__(self):
+        self.arrived = next(self._arrivals)
+        self.page = self.turn = None
+
+    def is_after(self, other):
+        if self.page and self.page == other.page:
+            return self.turn > other.turn
+        return self.arrived > other.arrived
 
 
 class Movement:
     """Something that wants to move the phone. Its stop event ends it, even before it has begun."""
 
-    def __init__(self, kind, phone=None, press=None, speed=None, route=None, seen=0):
+    def __init__(self, kind, phone=None, order=None, press=None, speed=None, route=None, seen=0):
         self.kind = kind
         self.phone = phone          # the one it is for, or None for whichever is in use
+        self.order = order
+        self.begun = False          # it had its turn
         self.speed = speed
         self.route = route
         self.error = None           # why the route could not start
@@ -174,10 +196,11 @@ class LocationService:
     def __init__(self, clock=Clock):
         self._clock = clock
         self._lock = threading.Lock()
-        self._newest = None         # the last command to arrive, even if it has not had its turn yet
+        self._line = threading.Lock()   # for a look at the order of the commands. Never held while the phone is asked
+        self._called_off = {}       # (page, kind) -> the last command of that page that called this kind off, None is every kind
+        self._newest = None         # the last command that was let in, even if it has not had its turn yet
         self._move = None           # what is moving the phone now
         self._route = None
-        self._released = None       # the last press the page said is over
         self._simulator = None
         self._bridge = None
         self.silent = False         # the phone in use stopped answering, so this connection is of no more use
@@ -195,7 +218,10 @@ class LocationService:
         with self._lock:
             self._end()
             if self._phone is None or phone != self._phone.udid:
-                self._newest = None  # what was asked for the other phone is not for this one
+                with self._line:    # what was asked for the other phone is not for this one
+                    if self._newest and self._newest.phone is None:
+                        self._newest.stop.set()
+                    self._newest = None
                 self._phone, self._undo, self._route = self._known.setdefault(phone, KnownPhone(phone)), None, None
             self._simulator, self._bridge, self.silent = simulator, bridge, False
             place = self._phone.place
@@ -209,13 +235,22 @@ class LocationService:
             if away:
                 self.report("Your iPhone was away for a while, so it is back at its real location.", "warning")
 
-    def detach(self):
-        """Send nothing more over this connection. A command that is still waiting finds out that the phone is gone."""
+    def detach(self, on_purpose=False):
+        """Send nothing more over this connection. A command that is still waiting finds out that the phone is gone.
+        Gives back what this ended. Whoever does it on purpose tells the person."""
         with self._lock:
-            if self._move and self._move.kind != "hold":
-                self.report(f"The connection to the iPhone was interrupted, so the {self._move.kind} stopped.")
+            ended = [self._move.kind] if self._move and self._move.kind != "hold" else []
+            with self._line:
+                asked = self._lookup()
+                if asked and not asked.error:
+                    asked.stop.set()
+                    ended += [] if ended == ["route"] else ["route"]
             self._end()
             self._simulator, self._bridge, self.silent = None, None, False
+        ended = " and the ".join(ended) or None
+        if ended and not on_purpose:
+            self.report(f"The connection to the iPhone was interrupted, so the {ended} stopped.")
+        return ended
 
     # ── Talking to the phone (only with the lock) ──────────
 
@@ -262,20 +297,34 @@ class LocationService:
         if phone is not None and self._phone and phone != self._phone.udid:
             raise OtherPhone()
 
-    def _arrive(self, kind, phone=None, **about):
-        """Every command signs in as it arrives, so a slow one can see that it is no longer the newest.
-        One for another phone does not get that far, so it calls nothing off."""
+    def _sign_in(self, order, calls_off, heeds):
+        """The one rule for every command, asked with the line: what was called off stays off, whichever arrives first.
+        So one that was given before another that called its kind off is too late, and does nothing at all."""
+        if any(kind in (None, *heeds) and other.is_after(order) for (_, kind), other in self._called_off.items()):
+            raise Superseded()
+        self._called_off[order.page, calls_off] = order
+
+    def _arrive(self, kind, phone=None, order=None, **about):
+        """Whatever wants to move the phone signs in as it arrives, and calls off all that was asked for before.
+        One that is refused, as for another phone, does not get that far, so it calls nothing off."""
         self._check_phone(phone)
-        self._newest = move = Movement(kind, phone, seen=self._clock.now(), **about)
+        move = Movement(kind, phone, order or Order(), seen=self._clock.now(), **about)
+        with self._line:
+            self._sign_in(move.order, None, (kind,))
+            if self._newest and not self._newest.begun:
+                self._newest.stop.set()
+            self._newest = move
         return move
 
     @contextmanager
     def _turn(self, move, away_too=False):
         """End whatever is moving the phone, and say what that was, then act. If nothing new starts, the phone holds its place."""
         with self._lock:
-            self._check_phone(move.phone)  # again, because it may have been switched since
-            if move is not self._newest or move.stop.is_set():
-                raise Superseded()
+            with self._line:
+                if move.stop.is_set():
+                    raise Superseded()
+                self._check_phone(move.phone)  # again, because it may have been switched since
+                move.begun = True
             if self._phone is None or self._simulator is None and not away_too:
                 raise NoPhone()
             ended = self._move.kind if self._move and self._move.kind != "hold" else None
@@ -304,6 +353,7 @@ class LocationService:
         """Send one place after another until the steps run out or something ends this movement.
 
         A place the phone did not take is sent again, so nothing is skipped and the last one counts too.
+        Steering looks before each of them, also one that is sent again, whether the key is still held.
         While it is paused the phone is held where it is, so its answers go on showing that it is there.
         """
         due, misses = self._clock.now(), 0
@@ -317,6 +367,9 @@ class LocationService:
                 with self._lock:
                     if self._move is not move:
                         return
+                    if move.kind == "joystick" and self._went_quiet(move):
+                        self._end()
+                        return self._hold()
                     holding = move.paused
                     pause = HOLD_STEP if holding else max(next_pause, STEP)
                     try:
@@ -344,17 +397,18 @@ class LocationService:
                     self._route.completed = True
                 self._hold()
 
-    def stop(self, kind, press=None):
-        """Stop a route, a wander or the joystick, also one that has not begun yet. Leaves everything else alone.
-        With a press named, a newer one is left alone too, however late this arrives."""
-        def is_meant(move):
-            return move and move.kind == kind and press in (None, move.press)
+    def stop(self, kind, press=None, order=None):
+        """Stop a route, a wander or the joystick, also one that has not begun yet. Leaves everything else alone,
+        also what was started after this was asked for. With a press named it ends only that one."""
+        order = order or Order()
 
-        if press:
-            self._released = press
-        newest = self._newest
-        if is_meant(newest):
-            newest.stop.set()
+        def is_meant(move):
+            return move and move.kind == kind and press in (None, move.press) and not move.order.is_after(order)
+
+        with self._line:
+            self._sign_in(order, kind, (kind,))
+            if is_meant(self._newest):
+                self._newest.stop.set()
         with self._lock:
             if is_meant(self._move):
                 self._end()
@@ -362,26 +416,26 @@ class LocationService:
 
     # ── Setting a place ────────────────────────────────────
 
-    def set_location(self, lat, lon, phone=None):
+    def set_location(self, lat, lon, phone=None, order=None):
         """Go there. Gives back what kind of movement that ended, if any."""
         place = geo.check_place(lat, lon)
         asked = self._lookup()
-        with self._turn(self._arrive("place", phone)) as ended:
+        with self._turn(self._arrive("place", phone, order)) as ended:
             self._jump(place)
         return ended or ("route" if asked and not asked.error else None)
 
-    def undo(self, phone=None):
+    def undo(self, phone=None, order=None):
         self._check_phone(phone)
         if not self._undo:
             raise Problem("There is nothing to undo.")
-        with self._turn(self._arrive("place", phone)):
+        with self._turn(self._arrive("place", phone, order)):
             if self._undo:
                 self._jump(self._undo)
                 self._undo = None
 
-    def clear_location(self, phone=None):
+    def clear_location(self, phone=None, order=None):
         """Back to real GPS. A phone that is away gets there as soon as it returns."""
-        with self._turn(self._arrive("reset", phone), away_too=True):
+        with self._turn(self._arrive("reset", phone, order), away_too=True):
             self._reset()
             if self._simulator is None:
                 raise NoPhone("Your iPhone is not connected. It goes back to its real location as soon as you connect it "
@@ -407,23 +461,26 @@ class LocationService:
 
     # ── Joystick ───────────────────────────────────────────
 
-    def start_joystick(self, direction, speed_kmh, press=None, phone=None):
+    def _check_start(self):
+        if self._simulator and not self._place:
+            raise Problem("Set a place first, then steer from there.")
+
+    def start_joystick(self, direction, speed_kmh, press=None, phone=None, order=None):
         """Go this way for as long as the page goes on saying that this press is held."""
         if direction not in DIRECTIONS:
             raise Problem("Pick a direction.")
         speed = geo.check_above_zero(speed_kmh, "speed")
-        move = self._arrive("joystick", phone, press=press, speed=speed)
-        if press is not None and press == self._released:
-            move.stop.set()
+        self._check_phone(phone)
+        self._check_start()
+        move = self._arrive("joystick", phone, order, press=press, speed=speed)
         with self._turn(move):
-            if not self._place:
-                raise Problem("Set a place first, then steer from there.")
-            self._start(move, self._joystick_steps(move, self._place, DIRECTIONS[direction], speed / 3.6))
+            self._check_start()     # again, because a Reset may have come first
+            self._start(move, self._joystick_steps(self._place, DIRECTIONS[direction], speed / 3.6))
 
-    def _joystick_steps(self, move, here, direction, speed):
+    def _joystick_steps(self, here, direction, speed):
         north, east = direction
         metres = speed * JOYSTICK_STEP / math.hypot(north, east)
-        while not self._went_quiet(move):
+        while True:
             here = geo.offset(here, north * metres, east * metres)
             yield here, JOYSTICK_STEP
 
@@ -443,7 +500,7 @@ class LocationService:
 
     # ── Routes ─────────────────────────────────────────────
 
-    def start_route(self, points, speed_kmh, mode="once", vary_speed=False, track=False, phone=None):
+    def start_route(self, points, speed_kmh, mode="once", vary_speed=False, track=False, phone=None, order=None):
         """Walk through the points, along roads, or exactly as given when they already are a track."""
         speed = geo.check_above_zero(speed_kmh, "speed")
         points = geo.check_points(points)
@@ -456,11 +513,11 @@ class LocationService:
             raise Problem(f"That route has {len(points)} points, and roads can only be looked up for "
                           f"{MAX_STOPS - len(stops) + len(points)}. Use fewer points.")
         route = Route(points, track, speed, mode, vary_speed)
-        move = self._arrive("route", phone, speed=speed, route=route)
+        move = self._arrive("route", phone, order, speed=speed, route=route)
         try:
             if self._simulator is None:
                 raise NoPhone()
-            route.follow(stops if track else find_roads(stops))
+            route.follow(stops if track else find_roads(stops, move.stop))
             if not route.length:
                 raise Problem("Those points are all in the same place.")
             steps = route.steps()
@@ -470,17 +527,16 @@ class LocationService:
                 self._route = route
                 self._start(move, steps, pause)
         except Problem as e:
-            move.error = None if isinstance(e, Superseded) else str(e)
-            move.stop.set()
+            if move.stop.is_set():
+                raise Superseded() from None    # whatever went wrong, nobody is waiting for it any more
+            move.error = str(e)
             raise
         return route.describe()
 
     def _lookup(self):
         """The newest thing asked for, when that is a route that has not begun: its roads are being looked up, or it failed."""
         move = self._newest
-        if move and move.route and move is not self._move and (move.error or not move.stop.is_set()):
-            return move
-        return None
+        return move if move and move.route and move is not self._move and not move.stop.is_set() else None
 
     def running_route(self):
         """The one that is being looked up, or else the one the phone is following."""
@@ -491,21 +547,23 @@ class LocationService:
             raise Problem("No route is running.")
         return move.route.describe()
 
-    def pause_route(self, paused, phone=None):
-        self._check_phone(phone)
-        move = self._move
-        if not move or move.kind != "route":
-            raise Problem("No route is running.")
-        move.paused = paused
+    def pause_route(self, paused, phone=None, order=None):
+        with self._lock:
+            self._check_phone(phone)
+            with self._line:
+                self._sign_in(order or Order(), "pause", ("pause", "route"))
+            if not self._move or self._move.kind != "route":
+                raise Problem("No route is running.")
+            self._move.paused = paused
 
     # ── Wander ─────────────────────────────────────────────
 
-    def start_wander(self, lat, lon, radius_m, speed_kmh, phone=None):
+    def start_wander(self, lat, lon, radius_m, speed_kmh, phone=None, order=None):
         """Walk about inside a circle. From outside it, go to the middle first."""
         center = geo.check_place(lat, lon)
         radius = geo.check_above_zero(radius_m, "radius")
         speed = geo.check_above_zero(speed_kmh, "speed")
-        move = self._arrive("wander", phone, speed=speed)
+        move = self._arrive("wander", phone, order, speed=speed)
         with self._turn(move):
             if not self._place or geo.distance(center, self._place) > radius:
                 self._jump(center)

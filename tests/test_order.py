@@ -1,0 +1,247 @@
+"""What was called off stays off, whichever message arrives first. With real requests to the real server."""
+
+import http.client
+import json
+import threading
+import time
+import uuid
+
+import pytest
+from werkzeug.serving import make_server
+
+import app
+import geo
+import location_service
+
+HOME, ROME = {"lat": 40.0, "lon": -74.0}, {"lat": 41.8902, "lon": 12.4922}
+STREET = [{"lat": 48.0, "lng": 2.0}, {"lat": 48.1, "lng": 2.0}]
+OTHER = [{"lat": -33.0, "lng": 151.0}, {"lat": -33.1, "lng": 151.0}]
+noted = threading.Semaphore(0)      # one for each message the app has begun to read
+
+
+class Noted(location_service.Order):
+    def __init__(self):
+        super().__init__()
+        noted.release()
+
+
+@pytest.fixture
+def server(phone, bridge, monkeypatch):
+    location = location_service.LocationService()
+    monkeypatch.setattr(app.connection, "location", location)
+    monkeypatch.setattr(app, "Order", Noted)
+    location.attach(phone, bridge, "mine")
+    location.set_location(*HOME.values())
+    running = make_server("127.0.0.1", 0, app.app, threaded=True)
+    threading.Thread(target=running.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+    yield running.server_port
+    running.shutdown()
+    running.server_close()
+    location.detach()
+
+
+class Message:
+    """One request, which can be held up on its way or while it is being read."""
+
+    def __init__(self, port, path, body):
+        self._body, self._path = json.dumps(body).encode(), path
+        self._connection = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+        self._sent = 0
+
+    def _send_most(self):
+        self._connection.putrequest("POST", self._path)
+        self._connection.putheader("Content-Type", "application/json")
+        self._connection.putheader("Content-Length", str(len(self._body)))
+        self._connection.endheaders()
+        self._sent = len(self._body) - 1
+        self._connection.send(self._body[:self._sent])
+
+    def begin(self):
+        """All but the end of it arrives, and the app begins to read it."""
+        while noted.acquire(blocking=False):
+            pass
+        self._send_most()
+        assert noted.acquire(timeout=10)
+
+    def finish(self):
+        if not self._sent:
+            self._send_most()
+        self._connection.send(self._body[self._sent:])
+        answer = self._connection.getresponse()
+        self.said = json.loads(answer.read())
+        self._connection.close()
+        return answer.status
+
+
+class Page:
+    """Numbers what it sends, like the real one."""
+
+    def __init__(self, port):
+        self._port, self._id, self._turn = port, str(uuid.uuid4()), 0
+
+    def give(self, path, **body):
+        self._turn += 1
+        return Message(self._port, path, {"phone": "mine", "page": self._id, "turn": self._turn, **body})
+
+    def do(self, path, **body):
+        return self.give(path, **body).finish()
+
+
+@pytest.fixture
+def page(server):
+    return Page(server)
+
+
+def status():
+    return app.connection.location.status()
+
+
+def moving():
+    return status()["moving"]
+
+
+def went_near(phone, place, metres=5000):
+    return any(geo.distance(sent, place) < metres for sent in phone.sent)
+
+
+START = ("/api/route/start", {"waypoints": STREET, "speed": 5, "track": True})
+NEWER = {
+    "stop": [("/api/route/stop", {})],
+    "stop and reset": [("/api/route/stop", {}), ("/api/location/clear", {})],
+    "reset": [("/api/location/clear", {})],
+    "warp": [("/api/location/set", ROME)],
+    "wander": [("/api/wander/start", {**HOME, "radius": 100, "speed": 5})],
+    "another route": [("/api/route/start", {"waypoints": OTHER, "speed": 5, "track": True})],
+}
+
+
+@pytest.mark.parametrize("held_up", ["on its way", "while it is read"])
+@pytest.mark.parametrize("newer", NEWER)
+def test_a_late_start_does_nothing(page, phone, newer, held_up):
+    late = page.give(START[0], **START[1])
+    if held_up == "while it is read":
+        late.begin()
+    for path, body in NEWER[newer]:
+        assert page.do(path, **body) == 200
+    before = moving(), status()["real"]
+    assert late.finish() == 409
+    time.sleep(0.05)
+    assert not went_near(phone, (48.0, 2.0)) and (moving(), status()["real"]) == before
+    assert page.do(START[0], **START[1]) == 200 and moving() == "route", "a new one starts as always"
+
+
+@pytest.mark.parametrize("held_up", ["on its way", "while it is read"])
+def test_a_late_start_of_a_very_long_track_does_nothing(page, phone, held_up):
+    long = [{"lat": 48 + n / 1e6, "lng": 2.0} for n in range(300_000)]
+    late = page.give(START[0], waypoints=long, speed=5, track=True)
+    outcome = []
+    if held_up == "while it is read":   # all of it has arrived, and reading it takes longer than the two after it
+        reading = threading.Thread(target=lambda: outcome.append(late.finish()))
+        late.begin()
+        reading.start()
+    assert page.do("/api/route/stop") == 200 and page.do("/api/location/clear") == 200
+    if held_up == "on its way":
+        outcome.append(late.finish())
+    else:
+        reading.join(20)
+    time.sleep(0.05)
+    assert outcome == [409] and moving() is None and status()["real"] and not went_near(phone, (48.0, 2.0))
+
+
+@pytest.mark.parametrize("newer", ["stop and reset", "warp"])
+def test_a_page_that_was_opened_again_calls_off_what_the_old_one_sent(server, phone, newer):
+    """Reloading does not take back what is already on its way."""
+    old = Page(server)
+    for _ in range(5):
+        old.give("/api/route/stop")
+    late = old.give(START[0], **START[1])
+    late.begin()
+    reloaded = Page(server)
+    for path, body in NEWER[newer]:
+        assert reloaded.do(path, **body) == 200, "it counts from one again"
+    assert late.finish() == 409
+    assert moving() is None and not went_near(phone, (48.0, 2.0))
+
+
+def test_two_windows_both_work(server):
+    one, two = Page(server), Page(server)
+    for _ in range(3):
+        assert one.do("/api/location/set", **ROME) == 200
+    assert two.do(START[0], **START[1]) == 200 and moving() == "route"
+    assert one.do("/api/route/stop") == 200 and moving() is None
+    assert two.do("/api/wander/start", **ROME, radius=100, speed=5) == 200 and moving() == "wander"
+
+
+KINDS = {
+    "route": START,
+    "wander": ("/api/wander/start", {**HOME, "radius": 100, "speed": 5}),
+    "joystick": ("/api/joystick/move", {"direction": "n", "speed": 5, "press": "2"}),
+}
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_late_stop_leaves_what_was_started_after_it_alone(page, kind):
+    path, body = KINDS[kind]
+    late = page.give(f"/api/{kind}/stop")
+    assert page.do(path, **body) == 200
+    assert late.finish() == 409, "so nobody says that it stopped"
+    assert moving() == kind
+    assert page.do(f"/api/{kind}/stop") == 200 and moving() is None
+
+
+@pytest.mark.parametrize("kind", ["wander", "joystick"])
+def test_stopping_something_else_calls_no_route_off(page, kind):
+    """As when a key is let go just after pressing Start."""
+    late = page.give(START[0], **START[1])
+    assert page.do(f"/api/{kind}/stop") == 200
+    assert late.finish() == 200 and moving() == "route"
+
+
+def test_what_is_refused_calls_nothing_off(page):
+    late = page.give(START[0], **START[1])
+    assert page.do("/api/location/set", lat=91, lon=0) == 400
+    assert page.do("/api/location/set", **{**ROME, "phone": "yours"}) == 412
+    assert page.do("/api/location/undo") == 400
+    assert late.finish() == 200 and moving() == "route"
+
+
+@pytest.mark.parametrize("late, newer", [("resume", "pause"), ("pause", "resume")])
+def test_pause_and_resume_keep_their_order(page, late, newer):
+    page.do(START[0], **START[1])
+    if late == "resume":
+        page.do("/api/route/pause")
+    old = page.give(f"/api/route/{late}")
+    assert page.do(f"/api/route/{newer}") == 200
+    assert old.finish() == 409
+    assert status()["route"]["paused"] == (newer == "pause")
+
+
+def test_a_late_resume_leaves_a_newer_route_paused(page):
+    page.do(START[0], **START[1])
+    late = page.give("/api/route/resume")
+    page.do(START[0], waypoints=OTHER, speed=5, track=True)
+    page.do("/api/route/pause")
+    assert late.finish() == 409 and status()["route"]["paused"]
+
+
+def test_the_stop_button_ends_the_press_it_was_meant_for(page):
+    """It lets go of the key and asks to stop. The second message comes after the next press."""
+    page.do("/api/joystick/move", direction="n", speed=5, press="1")
+    assert page.do("/api/joystick/stop", press="1") == 200
+    late = page.give("/api/joystick/stop")
+    assert page.do("/api/joystick/move", direction="e", speed=5, press="2") == 200
+    assert late.finish() == 409 and moving() == "joystick"
+
+
+def test_the_stop_button_of_a_page_that_was_opened_again_stops_what_is_running(server):
+    old = Page(server)
+    for _ in range(5):
+        old.do("/api/joystick/stop")
+    old.do("/api/joystick/move", direction="n", speed=5, press="1")
+    assert Page(server).do("/api/joystick/stop") == 200 and moving() is None
+
+
+def test_a_press_that_is_already_over_does_not_begin(page):
+    late = page.give("/api/joystick/move", direction="n", speed=5, press="1")
+    assert page.do("/api/joystick/stop", press="1") == 200
+    assert late.finish() == 409 and moving() is None

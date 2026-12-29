@@ -31,3 +31,12 @@ def test_a_short_walk_over_the_date_line_stays_short():
     assert abs(abs(middle[1]) - 180) < 1e-6
     assert geo.check_place(*geo.offset((0.0, 179.9999), 0, 100))
     assert geo.offset((90.0, 0.0), 5, 0)[0] == 90
+
+
+def test_the_other_side_of_the_world_has_a_distance():
+    """Rounding can make the sum a hair more than one there."""
+    half = math.pi * 6371000
+    for lat in range(-90, 91):
+        for tenth in range(10):
+            here = lat + tenth / 10 if lat < 90 else lat
+            assert geo.distance((here, 0), (-here, 180)) == pytest.approx(half, rel=1e-6)

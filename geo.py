@@ -41,7 +41,7 @@ def distance(a, b):
     p1, p2 = math.radians(a[0]), math.radians(b[0])
     dp = math.radians(b[0] - a[0])
     dl = math.radians(b[1] - a[1])
-    h = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    h = min(1, math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2)  # rounding can go past one
     return 6371000 * 2 * math.atan2(math.sqrt(h), math.sqrt(1 - h))
 
 
