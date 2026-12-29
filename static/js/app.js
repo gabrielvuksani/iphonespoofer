@@ -10,7 +10,7 @@ let statusTimer = null;
 let told = null;                // the last connection the person heard about
 let switching = false;          // this page is connecting an iPhone, and says itself how that ends
 let route = { id: null, points: [], track: false, path: null, distance: null };
-let starting = null;            // the start this page asked for and has no answer to yet
+let starting = null;            // the start this page asked for, until it has an answer or something newer called it off
 let lookupsHere = new Set();    // the lookups this page asked for, so it hears itself how they end
 let darkTiles = true;
 let teleportMode = false;
@@ -285,6 +285,8 @@ function renderRoute(state, before) {
     show("btn-route-resume", running && now.paused);
     show("route-progress", running);
     show("status-route", running);
+    if (starting?.lookup && !running && state.lookup?.id !== starting.lookup) starting = null; // called off elsewhere, as by a schedule
+    if (starting && state.lookup) lookupsHere.add(starting.lookup = state.lookup.id);
     showSpeed();
     updateRouteButtons();
     if (running) {
@@ -293,7 +295,6 @@ function renderRoute(state, before) {
         $("route-pct").textContent = percent;
         $("status-route-text").textContent = now.left_km.toFixed(1) + " km | " + Math.ceil(now.left_km / now.speed_kmh * 60) + " min | " + percent;
     }
-    if (starting && state.lookup) lookupsHere.add(state.lookup.id);
     if (!starting && (lookingUp() ? state.lookup.id !== route.id : running && !(now.id === route.id && route.path))) showCurrentRoute();
     const failed = before?.lookup && !before.lookup.error && state.lookup?.id === before.lookup.id && state.lookup.error;
     if (failed && !lookupsHere.has(state.lookup.id)) toast(failed, "error");
@@ -590,6 +591,7 @@ function placeInLink(link) {
 // ── Moving the phone there ───────────────────────────────────
 /** The phone is there now, or back on real GPS. The marker is used then, unless someone has moved it on since. */
 function arrived(place) {
+    starting = null;
     if (shown) { shown.location = place && { lat: place.lat, lon: place.lon }; shown.real = !place; }
     if (place) dropMarkerAt(place);
     showPlaces();
@@ -932,8 +934,10 @@ async function startRoute() {
     const mine = starting = routeSettings();
     updateRouteButtons();
     try {
-        const started = await command("/api/route/start", { waypoints: route.points, track: route.track, ...mine, randomize_speed: $("speed-randomize").checked });
-        if (starting !== mine) return; // stopped while it was on its way
+        const answer = command("/api/route/start", { waypoints: route.points, track: route.track, ...mine, randomize_speed: $("speed-randomize").checked });
+        refresh(); // looking up roads can take a while, and the status says how that goes
+        const started = await answer;
+        if (starting !== mine) return; // called off while it was on its way
         showStarted(started);
         toast("Route started: " + started.distance_km + " km");
     } finally {
@@ -1007,6 +1011,7 @@ function radius() { return parseFloat($("wander-radius").value); }
 
 async function startWander() {
     await command("/api/wander/start", { ...chosenPlace(), radius: radius(), speed: speed() });
+    starting = null;
     toast("Wandering within " + radius() + " m");
 }
 
@@ -1108,6 +1113,7 @@ async function steer() {
         try {
             if (direction) await command("/api/joystick/move", { direction, speed: speed(), press: press.id }, { phone: press.phone, given });
             else await command("/api/joystick/stop", { press: press.id }, { given });
+            if (direction) starting = null;
             refresh();
         } catch (e) {
             // It may have arrived all the same. It is not tried again in a loop, so whoever still holds on has to press again.
