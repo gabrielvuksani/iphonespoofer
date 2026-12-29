@@ -55,7 +55,7 @@ If you unplug without Reset, the place can stay. Over Wi-Fi the app stays connec
 
 You can also:
 
-- search for a place, or paste coordinates or a Google Maps link
+- search for a place or an address, or paste coordinates or a Google or Apple Maps link
 - draw a route with Shift and click, or with **Add point**, then walk, bike or drive along real roads
 - steer with W A S D or the arrow keys, or wander inside a circle
 - save places, routes and profiles, and set a place for a time of day
@@ -64,7 +64,7 @@ You can also:
 
 Press `?` in the app for all the shortcuts, and `G` for what is good to know.
 
-**Links:** the long address from your browser works, with the place open in Google Maps. A short link, such as `maps.app.goo.gl/...`, a search or an address does not say exactly where the place is. Open it in your browser, click the place, then copy the address from there.
+**Pasting:** copy one pair of coordinates or one link, with nothing around it. `40.7580, -73.9855` and `40.7580 N, 73.9855 W` both work. For a link, use the long address from your browser, with the place open. A short link, such as `maps.app.goo.gl/...`, a search or directions do not say exactly where the place is. Open it in your browser, click the place, then copy the address from there.
 
 **Schedules:** a schedule moves the iPhone that its form shows. Made without one, it moves whichever iPhone is in use. The app has to be open. If the computer was asleep at that time, the app says the schedule was missed and does not run it late.
 

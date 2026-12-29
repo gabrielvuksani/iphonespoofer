@@ -523,46 +523,47 @@ async function pasteCoords() {
     toast("Pasted " + short(place));
 }
 
-/** The place in a map link or in plain coordinates. Never a guess, because the phone may be sent there. */
+/** The place in a map link or in one pair of coordinates, with nothing around it. Never a guess, because the phone may be sent there. */
 function placeIn(text) {
-    text = text.replaceAll("\u2212", "-").trim(); // a typographic minus
-    const link = text.match(/https?:\/\/\S+/i) || text.match(/^[\w.-]+\.[a-z]{2,}\/\S*/i), place = link ? placeInLink(link[0]) : placeInText(text);
-    if (place) return place;
+    text = text.trim();
+    const link = /^(https?:\/\/|([\w-]+\.)+[a-z]{2,}\/)\S*$/i.test(text), place = link ? placeInLink(text) : placeInPair(text);
+    if (place && isPlace(place)) return place;
     throw new Error(link ? "That link does not say exactly where the place is. Open it in your browser, click the place, then copy the address from there."
-        : "No coordinates in the clipboard");
+        : "Copy only the coordinates, such as 40.7580,\u00A0-73.9855, or only a map link. Then press Paste again.");
 }
 
-/** The first two numbers in a row that can be a place. Without a comma they need decimals, unless there is nothing else. */
-function placeInText(text) {
-    const numbers = [...text.matchAll(/(^|[^\w.-])(-?\d+(?:\.\d+)?)(?!\w|\.\d)/g)]
-        .map(m => ({ value: parseFloat(m[2]), exact: m[2].includes("."), from: m.index + m[1].length, to: m.index + m[0].length }));
-    for (let i = 1; i < numbers.length; i++) {
-        const lat = numbers[i - 1], lon = numbers[i], between = text.slice(lat.to, lon.from).trim(), alone = lat.from === 0 && lon.to === text.length;
-        const place = { lat: lat.value, lon: lon.value };
-        if ((between === "," || !between && (alone || lat.exact && lon.exact)) && isPlace(place)) return place;
-    }
-    return null;
+/** Latitude, then longitude, and nothing else. A letter for the direction takes the place of a minus. */
+function placeInPair(text) {
+    const number = "(-?\\d+(?:\\.\\d+)?)\\s*[\u00B0\u00BA]?", between = "(?:\\s*,\\s*|\\s+)";
+    const bare = text.replaceAll("\u2212", "-").replace(/^\((.*)\)$|^\[(.*)\]$/s, "$1$2").trim().toUpperCase();
+    const found = bare.match(new RegExp("^" + number + "\\s*([NS]?)" + between + number + "\\s*([EW]?)$"));
+    const before = found ? null : bare.match(new RegExp("^([NS])\\s*" + number + between + "([EW])\\s*" + number + "$"));
+    const [lat, ns, lon, ew] = found ? found.slice(1) : before ? [before[2], before[1], before[4], before[3]] : [];
+    if (!lat || ns && lat.startsWith("-") || ew && lon.startsWith("-")) return null;
+    return { lat: ns === "S" ? -lat : +lat, lon: ew === "W" ? -lon : +lon };
 }
 
-/** The pin, or a field with coordinates and nothing else. The middle of the map only counts in a link that is just a view. */
+/** The pin, or a field that holds a pair. The middle of the map only counts in a link that is just a view. */
 function placeInLink(link) {
     let url, path;
     try {
         url = new URL(/^https?:/i.test(link) ? link : "https://" + link);
-        path = decodeURIComponent(url.pathname.replaceAll("+", " ")).replaceAll("\u2212", "-");
+        path = decodeURIComponent(url.pathname.replaceAll("+", " "));
     } catch (e) { return null; }
-    const number = "(-?\\d+(?:\\.\\d+)?)", toPlace = m => ({ lat: parseFloat(m?.[1]), lon: parseFloat(m?.[2]) });
-    const pair = (value, between = ",\\s*") => toPlace(value?.replaceAll("\u2212", "-").match(new RegExp("^\\s*" + number + "\\s*" + between + number + "\\s*(\\(.*\\)\\s*)?$")));
-    const field = name => { const value = url.searchParams.get(name); return value?.startsWith("loc:") ? pair(value.slice(4), "[,\\s]\\s*") : pair(value); };
+    const has = names => names.some(name => url.searchParams.has(name)), apple = url.hostname === "maps.apple.com";
+    if (!apple && !/^maps\.google\.[a-z.]+$/.test(url.hostname) && !(/^(www\.)?google\.[a-z.]+$/.test(url.hostname) && /^\/maps(\/|$)/.test(path))) return null;
+    if (/\/dir(ections)?(\/|$)/.test(path) || has(["saddr", "daddr", "origin", "destination", "waypoints", "dirflg"])) return null;
+    // Without a comma it can be a name, such as 7 11. A label can follow in brackets.
+    const pair = text => text?.startsWith("loc:") ? placeInPair(text.slice(4)) : text?.includes(",") ? placeInPair(text.replace(/\s*\([^()]*\)$/, "")) : null;
+    const field = name => pair(url.searchParams.get(name));
 
-    const pin = [...path.matchAll(new RegExp("!3d" + number + "!4d" + number, "g"))].map(toPlace).filter(isPlace).at(-1);
-    const [, kind, name] = path.match(/\/(place|search|dir)(?:\/([^/]*))?/) ?? [];
-    const exact = pin || [kind !== "dir" && name ? pair(name) : {}, ...["coordinate", "q", "query", "destination", "daddr"].map(field)].find(isPlace);
+    const pin = [...path.matchAll(/!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)/g)].at(-1), [, kind, name] = path.match(/\/(place|search)(?:\/([^/]*))?/) ?? [];
+    if (pin) return { lat: +pin[1], lon: +pin[2] };
+    const exact = pair(name) || field("coordinate") || field("q") || field("query");
     if (exact) return exact;
-    const words = kind || ["q", "query", "address", "destination", "daddr"].some(name => url.searchParams.get(name));
-    if (words && url.hostname !== "maps.apple.com") return null;
-    const view = [field("ll"), ...words ? [] : [field("center"), toPlace(path.match(new RegExp("^(?:/maps)?(?:/u/\\d+)?/@" + number + "," + number + "(?![\\d.])")))]];
-    return view.find(isPlace) ?? null; // Apple writes the place itself into ll
+    if (apple && field("ll")) return field("ll"); // Apple writes the place itself into it
+    if (kind || has(["q", "query", "address", "near", "cid", "ftid"])) return null;
+    return field("ll") || field("center") || pair(path.match(/^(?:\/maps)?(?:\/u\/\d+)?\/@([^,/]+,[^,/]+)(?:[,/]|$)/)?.[1]);
 }
 
 // ── Moving the phone there ───────────────────────────────────
