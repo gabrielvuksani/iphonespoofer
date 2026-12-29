@@ -867,6 +867,42 @@ def test_a_stop_that_waits_for_the_phone_leaves_what_began_meanwhile_alone(servi
     assert moving_now(service) is None
 
 
+@pytest.mark.parametrize("kind", STARTS)
+def test_a_stop_for_another_phone_ends_nothing(service, bridge, monkeypatch, kind):
+    """Neither what moves the phone in use nor a start that is still looking up its roads."""
+    service.attach(Phone(), bridge, "yours")
+    service.set_location(*HOME)
+    STARTS[kind](service)
+
+    def stop(shown):
+        with pytest.raises(OtherPhone, match="Nothing was changed"):
+            service.stop(kind, phone=shown)
+
+    for shown in ("mine", ""):
+        stop(shown)
+    assert moving_now(service) == kind
+    if kind == "route":
+        looking_up(service, monkeypatch, lambda: stop("mine"))
+        assert moving_now(service) == "route"
+    service.stop(kind, phone="yours")
+    assert moving_now(service) is None
+
+
+@pytest.mark.parametrize("kind", STARTS)
+def test_a_phone_switched_while_a_stop_waits_goes_on(service, bridge, kind):
+    service.set_location(*HOME)
+    STARTS[kind](service)
+
+    def switch():
+        service.attach(Phone(), bridge, "yours")
+        service.set_location(*HOME)
+        STARTS[kind](service)
+
+    service._lock = SwitchFirst(service, switch)
+    service.stop(kind, phone="mine")
+    assert service.status()["target"] == "yours" and moving_now(service) == kind
+
+
 def test_a_refused_command_does_not_call_off_one_that_is_waiting(service, monkeypatch):
     def look(points, called_off):
         with pytest.raises(OtherPhone):

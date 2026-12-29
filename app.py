@@ -191,7 +191,7 @@ def api_joystick_hold():
 @app.route("/api/joystick/stop", methods=["POST"])
 def api_joystick_stop():
     data = _body()
-    connection.location.stop("joystick", press=data.get("press"), order=_order(data))
+    connection.location.stop("joystick", press=data.get("press"), **_given(data))
     return jsonify({})
 
 
@@ -251,7 +251,7 @@ def api_route_start():
 
 @app.route("/api/route/stop", methods=["POST"])
 def api_route_stop():
-    connection.location.stop("route", order=_order(_body()))
+    connection.location.stop("route", **_given(_body()))
     return jsonify({})
 
 
@@ -286,7 +286,7 @@ def api_wander_start():
 
 @app.route("/api/wander/stop", methods=["POST"])
 def api_wander_stop():
-    connection.location.stop("wander", order=_order(_body()))
+    connection.location.stop("wander", **_given(_body()))
     return jsonify({})
 
 

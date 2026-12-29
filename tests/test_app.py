@@ -307,6 +307,7 @@ MOVES = {
     "/api/joystick/move": {"direction": "n", "speed": 5, "press": "1"}, "/api/route/resume": {}, "/api/route/pause": {},
     "/api/route/start": {"waypoints": [{"lat": 1, "lng": 2}, {"lat": 3, "lng": 4}], "speed": 5},
     "/api/wander/start": {"lat": 1, "lon": 2, "radius": 100, "speed": 5},
+    "/api/route/stop": {}, "/api/wander/stop": {}, "/api/joystick/stop": {"press": "1"},
 }
 
 

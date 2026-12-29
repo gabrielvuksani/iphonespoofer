@@ -1110,11 +1110,11 @@ async function steer() {
         const { direction, press, given } = sent = wanted;
         try {
             if (direction) await command("/api/joystick/move", { direction, speed: speed(), press: press.id }, { phone: press.phone, given });
-            else await command("/api/joystick/stop", { press: press.id }, { given });
+            else await command("/api/joystick/stop", { press: press.id }, { phone: press.phone, given });
             refresh();
         } catch (e) {
             // It may have arrived all the same. It is not tried again in a loop, so whoever still holds on has to press again.
-            if (direction) command("/api/joystick/stop", { press: press.id }, { given: given + 1 }).catch(() => {});
+            if (direction) command("/api/joystick/stop", { press: press.id }, { phone: press.phone, given: given + 1 }).catch(() => {});
             if (sent === wanted) forgetPress();
             if (!e.skipped) toast(e.message, "error");
         }

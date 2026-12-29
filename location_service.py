@@ -489,11 +489,12 @@ class LocationService:
                     self._route.completed = True
                 self._hold()
 
-    def stop(self, kind, press=None, order=None):
+    def stop(self, kind, press=None, phone=None, order=None):
         """Stop every older route, wander or steering, whether it moves, waits or looks up its roads. Whatever was given
         after this goes on, and so does everything of another kind. With a press named it ends only that one."""
         order = order or Order()
         with self._line:
+            self._check_phone(phone)
             self._note(order, (kind, press))
             same = [move for move in (*self._asked, self._latest) if move and move.kind == kind and not move.stop.is_set()]
             older = [move for move in same if press in (None, move.press) and order.is_after(move.order)]
