@@ -36,8 +36,14 @@ class LookupFailed(Problem):
     status = 502
 
 
+class OutOfDate(Problem):
+    """This was about something that has changed since, so nothing was done. The person does not know that yet."""
+
+    status = 410
+
+
 class Superseded(Problem):
-    """A newer command took over before this one began."""
+    """A newer command took over before this one began. Whoever gave that one expects nothing else."""
 
     status = 409
 

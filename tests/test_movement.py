@@ -45,6 +45,11 @@ def moving_now(service):
     return service.status()["moving"]
 
 
+def waits(service, kind):
+    """It came in and has not had its turn yet."""
+    return any(move.kind == kind for move in service._asked)
+
+
 # ── Setting, holding and resetting ─────────────────────────────
 
 def test_a_place_is_held_with_a_small_drift(service, phone, clock):
@@ -153,7 +158,7 @@ def test_a_place_on_its_way_cannot_undo_a_reset_that_fails(service, phone, bridg
 
     asking = threading.Thread(target=reset)
     asking.start()
-    while service._newest.kind != "reset":
+    while not waits(service, "reset"):
         time.sleep(0.001)
     answer.set()
     warp.join(5)
@@ -180,27 +185,54 @@ def test_a_place_chosen_after_a_failed_reset_is_kept(service, phone, bridge):
     assert back.sent[0] == PARIS and back.cleared == 0
 
 
-def test_a_reset_that_was_overtaken_leaves_nothing_behind(service, phone, bridge):
+def test_a_reset_that_waits_is_done_also_when_a_start_without_a_road_comes_after_it(service, phone, bridge, monkeypatch):
+    def no_road(points, called_off):
+        raise LookupFailed("No road goes there.")
+
+    monkeypatch.setattr(location_service, "find_roads", no_road)
     service.set_location(*HOME)
-    outcome = []
-
-    def reset():
-        try:
-            service.clear_location()
-        except Superseded:
-            outcome.append("skipped")
-
     with service._lock:
-        late = threading.Thread(target=reset)
-        late.start()
-        while service._newest.kind != "reset":
+        reset = threading.Thread(target=service.clear_location)
+        reset.start()
+        while not waits(service, "reset"):
             time.sleep(0.001)
-        service._arrive("route")  # newer, and its directions then fail
-    late.join(5)
-    assert outcome == ["skipped"]
+        with pytest.raises(LookupFailed):
+            service.start_route(STREET, 5)
+    reset.join(5)
+    assert phone.cleared == 1 and service.status()["real"]
     back = Phone()
     service.attach(back, bridge, "mine")
-    assert back.sent[0] == HOME and back.cleared == 0
+    assert back.sent == []
+
+
+def test_a_reset_is_not_lost_with_a_warp_that_finds_no_phone(service, bridge, monkeypatch):
+    """Both wait when the connection goes. The Warp would have taken the place of the Reset, but it never began."""
+    service.set_location(*HOME)
+    real, gone, said = service._turn, threading.Event(), {}
+
+    def late(move):
+        gone.wait(5)
+        return real(move)
+
+    def ask(kind, act):
+        with pytest.raises(NoPhone) as refused:
+            act()
+        said[kind] = str(refused.value)
+
+    monkeypatch.setattr(service, "_turn", late)
+    asking = []
+    for kind, act in (("reset", service.clear_location), ("place", lambda: service.set_location(*PARIS))):
+        asking.append(threading.Thread(target=ask, args=(kind, act)))
+        asking[-1].start()
+        while not waits(service, kind):
+            time.sleep(0.001)
+    service.detach()
+    gone.set()
+    for each in asking:
+        each.join(5)
+    assert "as soon as you connect it" in said["reset"] and "Plug it in" in said["place"]
+    service.attach(back := Phone(), bridge, "mine")
+    assert back.sent == [] and back.cleared == 1
 
 
 def test_a_reset_without_the_phone_is_kept_for_its_return(service, bridge, clock):
@@ -477,17 +509,37 @@ def test_a_stop_that_arrives_first_still_wins(service, phone, clock):
     with service._lock:
         late = threading.Thread(target=move)
         late.start()
-        while service._newest is None or service._newest.kind != "joystick":
+        while not waits(service, "joystick"):
             time.sleep(0.001)
         stop = threading.Thread(target=service.stop, args=("joystick",))
         stop.start()
-        while not service._newest.stop.is_set():
+        while waits(service, "joystick"):
             time.sleep(0.001)
     late.join(2)
     stop.join(2)
     clock.run(service, 20)
     assert outcome == ["skipped"] and moving_now(service) is None
     assert service.get_current() == {"lat": 40.0, "lon": -74.0}
+
+
+def test_a_step_that_is_already_due_is_not_sent_after_stop(service, clock):
+    """The phone is busy. The next step waits for it, and so does Stop, but whoever goes first the phone stays where it is."""
+    service.set_location(*HOME)
+    for _ in range(10):
+        service.start_joystick("n", 300, press="key")
+        clock.run(service, 1)
+        with service._lock:
+            here = service.get_current()
+            with clock._changed:
+                clock.time += 0.5
+                clock._changed.notify_all()
+            time.sleep(0.01)
+            stopping = threading.Thread(target=service.stop, args=("joystick",))
+            stopping.start()
+            while moving_now(service):
+                time.sleep(0.001)
+        stopping.join(5)
+        assert service.get_current() == here
 
 
 @pytest.mark.parametrize("newer, expected", [
@@ -1335,6 +1387,42 @@ def test_a_phone_that_takes_seconds_to_answer_does_not_end_a_held_key(service, p
     assert len(phone.sent) >= count + 20 and moving_now(service) == "joystick"
     service.stop("joystick")
     phone.set = real
+
+
+@pytest.mark.parametrize("held", [True, False])
+def test_a_key_that_waits_for_its_turn_is_heard_all_the_time(service, clock, held):
+    """The phone takes five seconds for something else. Then the key counts as held only if the page went on saying so."""
+    service.set_location(*HOME)
+    if not held:
+        clock.page = lambda: None
+    with service._lock:
+        pressed = threading.Thread(target=service.start_joystick, args=("n", 36), kwargs={"press": "key"})
+        pressed.start()
+        while not waits(service, "joystick"):
+            time.sleep(0.001)
+        for _ in range(10):
+            clock.time += 0.5
+            clock.page()
+    pressed.join(5)
+    clock.run(service, 5)
+    gone = geo.distance(HOME, tuple(service.get_current().values()))
+    assert moving_now(service) == ("joystick" if held else None)
+    assert gone == pytest.approx(50 if held else 0, abs=3)
+
+
+def test_a_command_goes_before_the_next_step(service, phone, clock):
+    """On a slow phone the next step is due at once. Whoever moves the phone does not take the lock again before others had it."""
+    service.set_location(*HOME)
+    service.start_joystick("n", 5, press="key")
+    clock.run(service, 1)
+    move, count = service._arrive("place"), len(phone.sent)
+    with clock._changed:
+        clock.time += 1
+        clock._changed.notify_all()
+    time.sleep(0.05)
+    assert len(phone.sent) == count
+    with service._turn(move) as ended:
+        assert ended == "joystick"
 
 
 def test_a_missed_step_is_not_sent_again_after_the_page_went_quiet(service, phone, clock):

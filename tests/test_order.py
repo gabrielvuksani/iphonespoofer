@@ -189,6 +189,39 @@ def test_a_late_stop_leaves_what_was_started_after_it_alone(page, kind):
     assert page.do(f"/api/{kind}/stop") == 200 and moving() is None
 
 
+def test_a_late_stop_still_ends_what_it_was_meant_for(page, monkeypatch):
+    """The wander goes on while a later start looks up its roads."""
+    asked, answer = threading.Event(), threading.Event()
+
+    def roads(points, called_off):
+        asked.set()
+        answer.wait(10)
+        return points
+
+    monkeypatch.setattr(location_service, "find_roads", roads)
+    page.do(*KINDS["wander"][:1], **KINDS["wander"][1])
+    late = page.give("/api/wander/stop")
+    start = page.give(START[0], waypoints=STREET, speed=5)
+    outcome = []
+    starting = threading.Thread(target=lambda: outcome.append(start.finish()))
+    starting.start()
+    assert asked.wait(10) and moving() == "wander"
+    assert late.finish() == 200 and moving() is None and status()["lookup"], "the start goes on"
+    answer.set()
+    starting.join(10)
+    assert outcome == [200] and moving() == "route"
+
+
+@pytest.mark.parametrize("path, name", [("/api/location/set", "Warp"), ("/api/location/clear", "Reset"), ("/api/location/undo", "Undo")])
+def test_what_comes_too_late_says_so_unless_the_phone_goes_somewhere_else_now(page, path, name):
+    page.do("/api/location/set", **ROME)
+    late, later = page.give(path, **HOME), page.give(path, **HOME)
+    assert page.do(*KINDS["joystick"][:1], **KINDS["joystick"][1]) == 200
+    assert late.finish() == 410 and late.said["error"].startswith(f"{name} was skipped") and moving() == "joystick"
+    assert page.do("/api/location/set", **ROME) == 200
+    assert later.finish() == 409, "a later Warp took its place, so there is nothing to tell"
+
+
 @pytest.mark.parametrize("kind", ["wander", "joystick"])
 def test_stopping_something_else_calls_no_route_off(page, kind):
     """As when a key is let go just after pressing Start."""

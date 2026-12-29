@@ -125,7 +125,12 @@ const remove = (path, body) => change("DELETE", path, body);
     the app obeys the commands of a page in this order, even when a later one gets there first. */
 const PAGE = String(Math.random());
 let turn = 0;
-const command = (path, body, { phone = shown?.target ?? null, given = ++turn } = {}) => post(path, { ...body, phone, page: PAGE, turn: given });
+async function command(path, body, { phone = shown?.target ?? null, given = ++turn } = {}) {
+    const answer = await post(path, { ...body, phone, page: PAGE, turn: given });
+    // Whatever moves the phone ends a start that was asked for before it, and so does its Stop. A later start goes on.
+    if (starting?.given < given && /location|start|move|route.stop/.test(path)) starting = null;
+    return answer;
+}
 
 /** Do what someone asked for, and say so if it did not work. */
 async function attempt(action) {
@@ -154,7 +159,7 @@ document.addEventListener("DOMContentLoaded", () => {
         box.addEventListener("blur", () => { dropMarkerAt(shown?.location); showPlaces(); });
     });
     onClick("btn-route-start", startRoute);
-    onClick("btn-route-stop", async () => { await stopRoute(); toast("Route stopped"); });
+    onClick("btn-route-stop", async () => { await command("/api/route/stop"); toast("Route stopped"); });
     onClick("btn-route-pause", () => command("/api/route/pause"));
     onClick("btn-route-resume", () => command("/api/route/resume"));
     onClick("btn-route-clear", clearRoute);
@@ -591,7 +596,6 @@ function placeInLink(link) {
 // ── Moving the phone there ───────────────────────────────────
 /** The phone is there now, or back on real GPS. The marker is used then, unless someone has moved it on since. */
 function arrived(place) {
-    starting = null;
     if (shown) { shown.location = place && { lat: place.lat, lon: place.lon }; shown.real = !place; }
     if (place) dropMarkerAt(place);
     showPlaces();
@@ -931,10 +935,10 @@ function showStarted(started) {
 }
 
 async function startRoute() {
-    const mine = starting = routeSettings();
+    const settings = routeSettings(), mine = starting = { ...settings, given: ++turn };
     updateRouteButtons();
     try {
-        const answer = command("/api/route/start", { waypoints: route.points, track: route.track, ...mine, randomize_speed: $("speed-randomize").checked });
+        const answer = command("/api/route/start", { waypoints: route.points, track: route.track, ...settings, randomize_speed: $("speed-randomize").checked }, { given: mine.given });
         refresh(); // looking up roads can take a while, and the status says how that goes
         const started = await answer;
         if (starting !== mine) return; // called off while it was on its way
@@ -946,16 +950,11 @@ async function startRoute() {
     }
 }
 
-async function stopRoute() {
-    await command("/api/route/stop");
-    starting = null;
-}
-
 /** A route that runs has to be stopped first. Any other goes at once, so a point added right after this stays. */
 async function clearRoute() {
     const busy = routeIsBusy();
     if (!busy) setRoute([]);
-    await stopRoute();
+    await command("/api/route/stop");
     if (busy) setRoute([]);
 }
 
@@ -1011,7 +1010,6 @@ function radius() { return parseFloat($("wander-radius").value); }
 
 async function startWander() {
     await command("/api/wander/start", { ...chosenPlace(), radius: radius(), speed: speed() });
-    starting = null;
     toast("Wandering within " + radius() + " m");
 }
 
@@ -1113,7 +1111,6 @@ async function steer() {
         try {
             if (direction) await command("/api/joystick/move", { direction, speed: speed(), press: press.id }, { phone: press.phone, given });
             else await command("/api/joystick/stop", { press: press.id }, { given });
-            if (direction) starting = null;
             refresh();
         } catch (e) {
             // It may have arrived all the same. It is not tried again in a loop, so whoever still holds on has to press again.
