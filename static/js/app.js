@@ -8,13 +8,15 @@ let shown = null;               // the last status from the app
 let statusTurn = 0;             // a status asked for before something changed is out of date
 let statusTimer = null;
 let route = { id: null, points: [], track: false, path: null, distance: null };
-let lookup = null;              // the start that is still waiting for its roads
+let starting = null;            // the start this page asked for and has no answer to yet
+let lookupsHere = new Set();    // the lookups this page asked for, so it hears itself how they end
 let darkTiles = true;
 let teleportMode = false;
 let followMode = false;
 let coordFormat = localStorage.getItem("coord_fmt") || "dd";
 let lightTheme = localStorage.getItem("theme") === "light";
 let searchTimer = null;
+let searchTurn = 0;             // only the newest search may show what it found
 
 const NEW_YORK = [40.7128, -74.006];
 
@@ -67,21 +69,19 @@ function toast(message, type = "success") {
     setTimeout(() => { el.classList.add("out"); setTimeout(() => el.remove(), 300); }, type === "success" ? 3000 : 6000);
 }
 
-/** What happened while nobody was pressing anything stays until it is closed, or until it is solved. */
+/** What happened while nobody was pressing anything stays until it is closed, or until it is solved. The app keeps the list. */
 function showNotices(notices) {
     document.querySelectorAll(".toast[data-notice]").forEach(el => {
         if (!notices.some(n => String(n.id) === el.dataset.notice)) el.remove();
     });
     if (document.querySelector("dialog[open]")) return; // behind it nobody would see them
-    const seen = Number(sessionStorage.getItem("last_notice"));
-    for (const notice of notices.filter(n => n.id > seen)) {
+    for (const notice of notices.filter(n => !document.querySelector(`.toast[data-notice="${n.id}"]`))) {
         const el = element("div", "toast " + notice.type, notice.text), close = element("button", "hud-panel-close", "\u00D7");
         el.dataset.notice = notice.id;
         close.setAttribute("aria-label", "Close message");
-        close.addEventListener("click", () => el.remove());
+        close.addEventListener("click", () => { el.remove(); attempt(() => remove("/api/notices/" + notice.id)); });
         el.append(close);
         $("toasts").appendChild(el);
-        sessionStorage.setItem("last_notice", notice.id);
     }
 }
 
@@ -141,13 +141,13 @@ document.addEventListener("DOMContentLoaded", () => {
     onClick("btn-marker-clear", () => { chosen = false; showPlaces(); });
     placeBoxes().forEach(box => {
         box.addEventListener("input", () => { chosen = placeBoxes().some(b => b.value); showPlaces(); });
-        box.addEventListener("blur", showPlaces);
+        box.addEventListener("blur", () => { dropMarkerAt(shown?.location); showPlaces(); });
     });
     onClick("btn-route-start", startRoute);
     onClick("btn-route-stop", async () => { await stopRoute(); toast("Route stopped"); });
     onClick("btn-route-pause", () => command("/api/route/pause"));
     onClick("btn-route-resume", () => command("/api/route/resume"));
-    onClick("btn-route-clear", async () => { await stopRoute(); setRoute([]); });
+    onClick("btn-route-clear", clearRoute);
     onClick("btn-route-add", () => { const { lat, lon } = chosenPlace(); addPoint(lat, lon); });
     onClick("btn-route-save", saveRoute);
     onClick("btn-gpx-export", exportGPX);
@@ -175,6 +175,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const speeds = document.querySelectorAll(".seg-btn");
     speeds.forEach(b => b.addEventListener("click", () => setSpeed(b.dataset.speed)));
     $("speed-input").addEventListener("change", e => setSpeed(e.target.value));
+    $("speed-input").addEventListener("keydown", e => { if (e.key === "Enter") e.target.blur(); }); // then the keys steer again
     setSpeed($("speed-input").value);
 
     const tabs = document.querySelectorAll(".tab-btn");
@@ -219,12 +220,13 @@ async function refresh() {
         console.warn(e);
     }
     clearTimeout(statusTimer);
-    statusTimer = setTimeout(refresh, shown?.moving ? 500 : 1500);
+    statusTimer = setTimeout(refresh, shown?.moving || lookingUp() ? 500 : 1500);
 }
 
 function render(state) {
     const before = shown, was = before?.location, now = state.location;
     shown = state;
+    if (!before && state.moving) setSpeed(state.speed_kmh);
     renderPhone(state.phone, before?.phone);
     if (now && (now.lat !== was?.lat || now.lon !== was?.lon)) {
         if (!before) map.setView([now.lat, now.lon]);
@@ -274,8 +276,11 @@ function renderRoute(state, before) {
         $("progress-bar").style.width = percent;
         $("route-pct").textContent = percent;
         $("status-route-text").textContent = now.left_km.toFixed(1) + " km | " + Math.ceil(now.left_km / now.speed_kmh * 60) + " min | " + percent;
-        if (now.id !== route.id && !lookup) showRunningRoute();
     }
+    if (starting && state.lookup) lookupsHere.add(state.lookup.id);
+    if (!starting && (lookingUp() ? state.lookup.id !== route.id : running && !(now.id === route.id && route.path))) showCurrentRoute();
+    const failed = before?.lookup && !before.lookup.error && state.lookup?.id === before.lookup.id && state.lookup.error;
+    if (failed && !lookupsHere.has(state.lookup.id)) toast(failed, "error");
     const finished = before?.route?.completed && before.route.id;
     if (before && now?.completed && now.id !== finished) toast("Route completed");
 }
@@ -446,10 +451,10 @@ function showPlaces() {
     const typed = typedPlace(), marked = chosen && isPlace(typed) && !(phone && samePlace(typed, phone));
     phoneMarker = put(phoneMarker, phone, PHONE_ICON, "iPhone");
     marker = put(marker, marked && typed, MARKER_ICON, "Marker");
-    $("phone-coords").textContent = phone ? written(phone) : shown?.phone.connected ? "Real location" : "--";
+    $("phone-coords").textContent = phone ? written(phone) : !shown?.phone.connected ? "--" : shown.real ? "Real location" : "No place set";
     $("marker-coords").textContent = marked ? written(typed) : "Click the map to place it";
     $("marker-coords").classList.toggle("hint", !marked);
-    show("btn-marker-clear", chosen);
+    show("btn-marker-clear", marked);
     updateRouteButtons();
 }
 
@@ -464,7 +469,13 @@ function put(existing, place, icon, title) {
 function pick(lat, lon) {
     chosen = true;
     fillBoxes({ lat, lon });
+    dropMarkerAt(shown?.location);
     showPlaces();
+}
+
+/** Where the iPhone is there is nothing left to choose. Otherwise a marker would turn up once it moves on. */
+function dropMarkerAt(place) {
+    if (place && samePlace(typedPlace(), place)) chosen = false;
 }
 
 /** Put the marker on a place. In teleport mode the phone goes there too. */
@@ -504,26 +515,53 @@ async function pasteCoords() {
     toast("Pasted " + short(place));
 }
 
-/** The place in a map link or in plain coordinates. In a link the pin counts, and the middle of its map only without one. */
+/** The place in a map link or in plain coordinates. Never a guess, because the phone may be sent there. */
 function placeIn(text) {
-    try { text = decodeURIComponent(text); } catch (e) { /* a plain % is fine too */ }
-    text = text.replaceAll("+", " ").trim();
-    const number = "(-?\\d+(?:\\.\\d+)?)", pair = number + "[,\\s]+" + number + "(?![\\w.])";
-    const link = /:\/\/|^[\w.-]+\.[a-z]{2,}\//i.test(text);
-    const pins = [...text.matchAll(new RegExp("!3d" + number + "!4d" + number, "g"))];
-    const found = link ? pins.at(-1) || text.match(new RegExp("[=/]" + pair)) || text.match(new RegExp("@" + pair))
-        : text.match(new RegExp("(?:^|[^\\w.-])" + pair));
-    const place = { lat: parseFloat(found?.[1]), lon: parseFloat(found?.[2]) };
-    if (isPlace(place)) return place;
-    throw new Error(link ? "That link does not hold the place itself. Open it in your browser, then copy the long address from there."
+    text = text.replaceAll("\u2212", "-").trim(); // a typographic minus
+    const link = text.match(/https?:\/\/\S+/i) || text.match(/^[\w.-]+\.[a-z]{2,}\/\S*/i), place = link ? placeInLink(link[0]) : placeInText(text);
+    if (place) return place;
+    throw new Error(link ? "That link does not say exactly where the place is. Open it in your browser, click the place, then copy the address from there."
         : "No coordinates in the clipboard");
+}
+
+/** The first two numbers in a row that can be a place. Without a comma they need decimals, unless there is nothing else. */
+function placeInText(text) {
+    const numbers = [...text.matchAll(/(^|[^\w.-])(-?\d+(?:\.\d+)?)(?!\w|\.\d)/g)]
+        .map(m => ({ value: parseFloat(m[2]), exact: m[2].includes("."), from: m.index + m[1].length, to: m.index + m[0].length }));
+    for (let i = 1; i < numbers.length; i++) {
+        const lat = numbers[i - 1], lon = numbers[i], between = text.slice(lat.to, lon.from).trim(), alone = lat.from === 0 && lon.to === text.length;
+        const place = { lat: lat.value, lon: lon.value };
+        if ((between === "," || !between && (alone || lat.exact && lon.exact)) && isPlace(place)) return place;
+    }
+    return null;
+}
+
+/** The pin, or a field with coordinates and nothing else. The middle of the map only counts in a link that is just a view. */
+function placeInLink(link) {
+    let url, path;
+    try {
+        url = new URL(/^https?:/i.test(link) ? link : "https://" + link);
+        path = decodeURIComponent(url.pathname.replaceAll("+", " ")).replaceAll("\u2212", "-");
+    } catch (e) { return null; }
+    const number = "(-?\\d+(?:\\.\\d+)?)", toPlace = m => ({ lat: parseFloat(m?.[1]), lon: parseFloat(m?.[2]) });
+    const pair = (value, between = ",\\s*") => toPlace(value?.replaceAll("\u2212", "-").match(new RegExp("^\\s*" + number + "\\s*" + between + number + "\\s*(\\(.*\\)\\s*)?$")));
+    const field = name => { const value = url.searchParams.get(name); return value?.startsWith("loc:") ? pair(value.slice(4), "[,\\s]\\s*") : pair(value); };
+
+    const pin = [...path.matchAll(new RegExp("!3d" + number + "!4d" + number, "g"))].map(toPlace).filter(isPlace).at(-1);
+    const [, kind, name] = path.match(/\/(place|search|dir)(?:\/([^/]*))?/) ?? [];
+    const exact = pin || [kind !== "dir" && name ? pair(name) : {}, ...["coordinate", "q", "query", "destination", "daddr"].map(field)].find(isPlace);
+    if (exact) return exact;
+    const words = kind || ["q", "query", "address", "destination", "daddr"].some(name => url.searchParams.get(name));
+    if (words && url.hostname !== "maps.apple.com") return null;
+    const view = [field("ll"), ...words ? [] : [field("center"), toPlace(path.match(new RegExp("^(?:/maps)?(?:/u/\\d+)?/@" + number + "," + number + "(?![\\d.])")))]];
+    return view.find(isPlace) ?? null; // Apple writes the place itself into ll
 }
 
 // ── Moving the phone there ───────────────────────────────────
 /** The phone is there now, or back on real GPS. The marker is used then, unless someone has moved it on since. */
 function arrived(place) {
-    if (shown) shown.location = place && { lat: place.lat, lon: place.lon };
-    if (place && samePlace(typedPlace(), place)) chosen = false;
+    if (shown) { shown.location = place && { lat: place.lat, lon: place.lon }; shown.real = !place; }
+    if (place) dropMarkerAt(place);
     showPlaces();
 }
 
@@ -553,10 +591,9 @@ async function reset() {
 function setUpSearch() {
     const input = $("search-input"), box = $("search-results");
     input.addEventListener("input", () => {
-        clearTimeout(searchTimer);
-        highlight(null); // it was for what the box said before
-        if (input.value.trim().length < 2) { box.replaceChildren(); return hideSearch(); }
-        searchTimer = setTimeout(() => search(false), 250);
+        endSearch(); // the rows were for what the box said before
+        box.replaceChildren();
+        if (input.value.trim().length > 1) searchTimer = setTimeout(() => search(false), 250);
     });
     input.addEventListener("focus", () => box.classList.toggle("visible", box.children.length > 0));
     input.addEventListener("keydown", e => {
@@ -569,6 +606,13 @@ function setUpSearch() {
         else return;
         e.preventDefault();
     });
+}
+
+/** Whatever is still on its way will not show. */
+function endSearch() {
+    clearTimeout(searchTimer);
+    searchTurn++;
+    hideSearch();
 }
 
 function hideSearch() {
@@ -585,18 +629,18 @@ function highlight(item) {
 /** While someone types this stays quiet. Enter always gives an answer. */
 async function search(enter) {
     clearTimeout(searchTimer);
-    const input = $("search-input"), box = $("search-results"), query = input.value.trim();
+    const input = $("search-input"), box = $("search-results"), query = input.value.trim(), turn = ++searchTurn;
     if (!query) return;
     let results = [], failed = null;
     try { results = await get("/api/search?q=" + encodeURIComponent(query)); } catch (e) { failed = e.message; }
-    if (query !== input.value.trim()) return;
+    if (turn !== searchTurn) return;
     hideSearch();
     box.replaceChildren(...results.map(result => {
         const item = element("button", "search-item"), icon = element("div", "search-item-icon");
         icon.innerHTML = PIN_SVG;
         item.append(icon, element("div", "search-item-text", result.display_name));
         item.addEventListener("click", () => {
-            hideSearch();
+            endSearch();
             input.value = result.display_name;
             goTo(result.lat, result.lon, 16);
         });
@@ -687,14 +731,15 @@ function dayNames(days) {
 function loadProfiles() {
     return loadList("profile-list", "/api/profiles", "No profiles", p => ({
         name: p.name, detail: near(p),
+        // All that is on the page happens at once, so a slow answer cannot undo what someone does next.
         pick: () => attempt(async () => {
-            const profile = await command("/api/profiles/load", { name: p.name });
-            useSettings(profile.speed, profile.route_mode);
-            if (isPlace(profile)) {
-                pick(profile.lat, profile.lon);
-                arrived(profile);
-                map.flyTo([profile.lat, profile.lon], 15);
+            useSettings(p.speed, p.route_mode);
+            if (isPlace(p)) {
+                pick(p.lat, p.lon);
+                map.flyTo([p.lat, p.lon], 15);
             }
+            await command("/api/profiles/load", { name: p.name });
+            if (isPlace(p)) arrived(p);
             toast('Profile "' + p.name + '" loaded');
         }),
         drop: async () => { await remove("/api/profiles", { name: p.name }); await loadProfiles(); },
@@ -777,9 +822,9 @@ function setSpeed(value) {
     showSpeed();
 }
 
-/** A running route keeps the speed it was started with. */
+/** Whatever moves the iPhone keeps the speed it was started with. */
 function showSpeed() {
-    $("status-speed-text").textContent = (shown?.moving === "route" ? shown.route.speed_kmh : speed() || 0) + " km/h";
+    $("status-speed-text").textContent = (shown?.moving ? shown.speed_kmh : speed() || 0) + " km/h";
 }
 
 /** Bring back what was saved. Older saves may lack one or both. */
@@ -791,7 +836,15 @@ function useSettings(savedSpeed, mode) {
 // ── Routes ───────────────────────────────────────────────────
 // The line on the map is the route the phone is following. So while one runs, or its roads are being looked up,
 // it cannot be changed, only stopped.
-function routeIsBusy() { return Boolean(lookup) || shown?.moving === "route"; }
+function lookingUp() { return Boolean(starting || shown?.lookup && !shown.lookup.error); }
+
+function routeIsBusy() { return lookingUp() || shown?.moving === "route"; }
+
+/** The speed and mode of the route on the map: the ones it runs with, or else the ones that are chosen now. */
+function routeSettings() {
+    if (starting) return starting;
+    return routeIsBusy() && route.id ? { speed: route.speed, mode: route.mode } : { speed: speed(), mode: $("route-mode").value };
+}
 
 function changeRoute(points, about) {
     if (routeIsBusy()) throw new Error("Stop the route first, then change it");
@@ -799,8 +852,8 @@ function changeRoute(points, about) {
 }
 
 /** Show these points as the route. A track is already a path, so it is followed as it is. */
-function setRoute(points, { id = null, track = false, path = null, distance = null } = {}) {
-    route = { id, points, track: Boolean(track), path, distance };
+function setRoute(points, { id = null, track = false, path = null, distance = null, speed = null, mode = null } = {}) {
+    route = { id, points, track: Boolean(track), path, distance, speed, mode };
     routeLayer.clearLayers();
     const line = path || points.map(p => [p.lat, p.lng]);
     if (line.length > 1) L.polyline(line, path ? { color: "#8B5CF6", weight: 3, opacity: 0.6 } : { color: "#8B5CF6", weight: 2, dashArray: "8 6", opacity: 0.6 }).addTo(routeLayer);
@@ -835,43 +888,60 @@ function updateRouteButtons() {
     $("btn-gpx-export").disabled = !onScreen().waypoints.length;
     show("btn-route-add", !busy);
     show("btn-route-save", count > 1);
-    $("route-hint").textContent = lookup ? "Looking up roads..."
+    $("route-hint").textContent = lookingUp() ? "Looking up roads..."
         : busy ? points + ". Stop to change them."
         : count ? points + ". Shift+click, or" : "Shift+click the map, or";
 }
 
 function showStarted(started) {
-    setRoute(started.waypoints, { id: started.id, track: started.track, path: started.path, distance: started.distance_km });
+    setRoute(started.waypoints, { id: started.id, track: started.track, path: started.path, distance: started.distance_km, speed: started.speed_kmh, mode: started.mode });
 }
 
 async function startRoute() {
-    const mine = lookup = {};
+    const mine = starting = routeSettings();
     updateRouteButtons();
     try {
-        const started = await command("/api/route/start", { waypoints: route.points, track: route.track, speed: speed(), mode: $("route-mode").value, randomize_speed: $("speed-randomize").checked });
-        if (lookup !== mine) return; // stopped while it was on its way
+        const started = await command("/api/route/start", { waypoints: route.points, track: route.track, ...mine, randomize_speed: $("speed-randomize").checked });
+        if (starting !== mine) return; // stopped while it was on its way
         showStarted(started);
         toast("Route started: " + started.distance_km + " km");
     } finally {
-        if (lookup === mine) lookup = null;
+        if (starting === mine) starting = null;
         updateRouteButtons();
     }
 }
 
 async function stopRoute() {
     await post("/api/route/stop");
-    lookup = null;
+    starting = null;
 }
 
-/** A route this page did not start, as after a reload. */
-async function showRunningRoute() {
-    try { showStarted(await get("/api/route")); } catch (e) { console.warn(e); }
+/** A route that runs has to be stopped first. Any other goes at once, so a point added right after this stays. */
+async function clearRoute() {
+    const busy = routeIsBusy();
+    if (!busy) setRoute([]);
+    await stopRoute();
+    if (busy) setRoute([]);
+}
+
+/** A route this page did not start, as after a reload. Late answers do not replace what came since. */
+async function showCurrentRoute() {
+    const old = route;
+    try {
+        const current = await get("/api/route");
+        if (route !== old || starting || ![shown.lookup?.id, shown.moving && shown.route?.id].includes(current.id)) return;
+        if (current.id !== old.id) {
+            useSettings(current.speed_kmh, current.mode);
+            $("speed-randomize").checked = current.vary_speed;
+        }
+        showStarted(current);
+    } catch (e) { console.warn(e); }
 }
 
 async function saveRoute() {
     const name = prompt("Name this route:");
     if (!name?.trim()) return;
-    await post("/api/routes", { name, waypoints: route.points, track: route.track, speed: speed(), mode: $("route-mode").value, distance_km: route.distance });
+    await post("/api/routes", { name, waypoints: route.points, track: route.track, ...routeSettings(), distance_km: route.distance });
     toast('Route "' + name.trim() + '" saved');
     loadRoutes();
 }
@@ -1024,8 +1094,9 @@ function onKeyDown(e) {
     }
     if (key === "escape") return closeWhatIsOpen();
     if (e.metaKey || e.ctrlKey || e.altKey) return letGo(); // a Mac does not report letters released while Cmd is down
-    if (e.repeat || e.target.closest("input, select, textarea")) {
-        if (KEYS[key] && !e.target.closest("input, select, textarea")) e.preventDefault();
+    const typing = e.target.closest("input:not([type=checkbox]), select, textarea");
+    if (e.repeat || typing) {
+        if (KEYS[key] && !typing) e.preventDefault();
         return;
     }
     if (KEYS[key]) { heldKeys.add(key); steer(); }
