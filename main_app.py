@@ -1,7 +1,7 @@
 """iPhone Location Spoofer: where the app starts.
 
 Handles two modes:
-  --tunneld   : Run tunneld server (launched with admin rights by the app itself)
+  --tunneld   : Run tunneld server (launched with admin rights by the app itself), until that app is gone
   (default)   : Launch the local server and a native window
 """
 
@@ -10,7 +10,8 @@ import threading
 import time
 
 if __name__ == "__main__" and "--tunneld" in sys.argv:
-    from tunnel_service import run_tunneld_directly
+    from tunnel_service import belong_to, run_tunneld_directly
+    belong_to(sys.argv[sys.argv.index("--tunneld") + 1:])
     run_tunneld_directly()
     sys.exit(0)
 

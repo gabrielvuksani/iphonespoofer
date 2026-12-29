@@ -1,19 +1,24 @@
 """Tunnel service manager for macOS and Windows.
 
-Starts pymobiledevice3's tunnel with admin rights, and stops it again.
+Starts pymobiledevice3's tunnel with admin rights.
 - macOS: uses osascript for the standard password dialog
 - Windows: asks for admin rights for the program itself
+
+The app cannot end something that has more rights than it has itself. So the tunnel is told
+which app it belongs to, and ends itself when that app is gone, also after a crash.
 """
 
 import os
 import platform
 import shlex
+import signal
 import subprocess
 import sys
 import threading
 import time
 from concurrent.futures import Future
 
+import psutil
 import requests as http_requests
 
 from errors import TunnelError
@@ -28,9 +33,9 @@ MAC_LOG = "/var/log/iphonespoofer-tunneld.log"
 
 PROMPT_TIME = 120   # seconds to type the password
 START_TIME = 30     # seconds for the tunnel to answer
-STOP_TIME = 10
+STOP_TIME = 10      # seconds the tunnel gets to stop by itself
+LOOK_EVERY = 0.5    # seconds between two looks at the app it belongs to
 
-started_here = False
 _prompt = None      # the password prompt on a Mac, while it is open and after
 _attempt = None
 _attempt_lock = threading.Lock()
@@ -44,17 +49,10 @@ def is_tunneld_running():
 
 
 def _get_tunneld_command():
-    """Return (executable, args_list) for running tunneld."""
-    if IS_FROZEN:
-        return sys.executable, ["--tunneld"]
-
-    # Dev mode: try direct CLI, then python -m
-    pmd3_name = "pymobiledevice3.exe" if IS_WINDOWS else "pymobiledevice3"
-    pmd3 = os.path.join(os.path.dirname(sys.executable), pmd3_name)
-    if os.path.exists(pmd3):
-        return pmd3, ["remote", "tunneld"]
-
-    return sys.executable, ["-m", "pymobiledevice3", "remote", "tunneld"]
+    """Return (executable, args_list) for a tunnel that belongs to this app."""
+    # -B, or Python could leave files behind that only an admin can delete.
+    program = [] if IS_FROZEN else ["-B", os.path.join(os.path.dirname(os.path.abspath(__file__)), "main_app.py")]
+    return sys.executable, [*program, "--tunneld", str(os.getpid()), str(time.time())]
 
 
 def start_tunneld_with_admin():
@@ -111,11 +109,9 @@ def ensure_tunnel():
 
 
 def _start():
-    global started_here
     print("[*] Starting tunnel (admin access required)...")
     if not start_tunneld_with_admin():
         raise TunnelError("The app needs admin rights to reach the iPhone. Press Connect and accept the prompt.")
-    started_here = True
     give_up = time.monotonic() + START_TIME
     while not is_tunneld_running():
         if time.monotonic() > give_up:
@@ -123,6 +119,35 @@ def _start():
                               + ("" if IS_WINDOWS else f" Details are in {MAC_LOG}."))
         time.sleep(0.5)
     print("[+] Tunnel ready")
+
+
+def belong_to(args):
+    """End this tunnel when its app is gone. The app gives its process number and the time it asked.
+    Without those, as in start.sh, the tunnel belongs to whatever started it."""
+    try:
+        owner = psutil.Process(int(args[0]) if args else os.getppid())
+        # Numbers are used again. A process that began after the app asked is not the app.
+        if args and owner.create_time() > float(args[1]):
+            raise psutil.NoSuchProcess(owner.pid)
+    except psutil.NoSuchProcess:
+        sys.exit("The app that asked for this tunnel is gone.")
+    signal.signal(signal.SIGINT, signal.default_int_handler)  # a shell starts background programs deaf to it
+    threading.Thread(target=_end_with, args=(owner,), daemon=True).start()
+
+
+def _end_with(owner):
+    while _is_there(owner):
+        time.sleep(LOOK_EVERY)
+    os.kill(os.getpid(), signal.SIGINT)  # how the tunnel is asked to stop
+    time.sleep(STOP_TIME)
+    os._exit(1)
+
+
+def _is_there(process):
+    try:
+        return process.is_running() and process.status() != psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return False
 
 
 def run_tunneld_directly():
@@ -134,18 +159,8 @@ def run_tunneld_directly():
     cli(args=["tunneld"], standalone_mode=False)
 
 
-def stop_tunnel():
-    """Ask a tunnel this app started to quit. It runs as root, so it would otherwise outlive the app."""
-    accepted = started_here
+def close_prompt():
+    """Take away a password prompt that is still open. A tunnel that did start ends itself."""
     if _prompt and _prompt.poll() is None:
         _prompt.terminate()
-        accepted = _prompt.wait() == 0
-    if not accepted:
-        return
-    give_up = time.monotonic() + STOP_TIME
-    while time.monotonic() < give_up:
-        try:
-            http_requests.get(f"{TUNNELD_URL}/shutdown", timeout=2)
-            return
-        except http_requests.RequestException:
-            time.sleep(0.2)  # it may still be starting
+        _prompt.wait()

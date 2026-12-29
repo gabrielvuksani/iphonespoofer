@@ -92,4 +92,4 @@ class Connection:
             return
         self._closed.set()
         self._let_go()
-        tunnel_service.stop_tunnel()
+        tunnel_service.close_prompt()

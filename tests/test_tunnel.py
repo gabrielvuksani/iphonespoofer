@@ -1,15 +1,21 @@
+import contextlib
 import http.server
 import io
+import os
 import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 
+import psutil
 import pytest
 from typer.testing import CliRunner
 
 import tunnel_service
 from errors import TunnelError
+
+ROOT = Path(__file__).resolve().parent.parent
 
 
 @pytest.fixture
@@ -30,7 +36,6 @@ def tunnel(monkeypatch):
     threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     server.asked = asked
     server.address = f"http://127.0.0.1:{server.server_port}"
-    monkeypatch.setattr(tunnel_service, "started_here", False)
     monkeypatch.setattr(tunnel_service, "_prompt", None)
     yield server
     server.shutdown()
@@ -127,28 +132,11 @@ def test_a_refused_prompt_is_refused_for_everyone_waiting(monkeypatch):
     assert prompts == [1] and len(errors) == 2
 
 
-def test_quitting_stops_the_tunnel_this_app_started(tunnel, monkeypatch):
-    monkeypatch.setattr(tunnel_service, "TUNNELD_URL", tunnel.address)
-    monkeypatch.setattr(tunnel_service, "started_here", True)
-    tunnel_service.stop_tunnel()
-    assert tunnel.asked == ["/shutdown"]
-
-
 def test_quitting_leaves_someone_elses_tunnel_alone(tunnel, monkeypatch):
     monkeypatch.setattr(tunnel_service, "TUNNELD_URL", tunnel.address)
     tunnel_service.ensure_tunnel()
-    tunnel_service.stop_tunnel()
-    assert "/shutdown" not in tunnel.asked
-
-
-def test_a_tunnel_that_was_slow_to_start_is_still_stopped(tunnel, monkeypatch):
-    monkeypatch.setattr(tunnel_service, "start_tunneld_with_admin", lambda: True)
-    monkeypatch.setattr(tunnel_service, "START_TIME", 0.05)
-    with pytest.raises(TunnelError):
-        tunnel_service.ensure_tunnel()
-    threading.Timer(0.3, lambda: setattr(tunnel_service, "TUNNELD_URL", tunnel.address)).start()
-    tunnel_service.stop_tunnel()
-    assert tunnel.asked == ["/shutdown"]
+    tunnel_service.close_prompt()
+    assert set(tunnel.asked) == {"/"}
 
 
 @pytest.mark.skipif(tunnel_service.IS_WINDOWS, reason="macOS only")
@@ -156,6 +144,160 @@ def test_quitting_closes_an_open_password_prompt(tunnel, monkeypatch):
     prompt = subprocess.Popen(["sleep", "60"])
     monkeypatch.setattr(tunnel_service, "_prompt", prompt)
     began = time.monotonic()
-    tunnel_service.stop_tunnel()
+    tunnel_service.close_prompt()
     assert prompt.poll() is not None and time.monotonic() - began < 2
-    assert tunnel.asked == []
+
+
+# ── The tunnel ends with the app it belongs to ─────────────────
+#
+# Real processes, without admin rights: only the library's tunnel is a stand-in, which says it is up and then waits.
+
+STAND_IN = """
+import os, signal, sys, time
+def cli(args, standalone_mode):
+    if os.environ.get("DEAF"):
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+    print("up", os.getpid(), flush=True)
+    while True:
+        time.sleep(0.05)
+"""
+STILL_THERE = 1.5   # seconds after which a tunnel that is going to stop would have stopped
+GONE_WITHIN = 10
+
+
+@pytest.fixture
+def processes(tmp_path):
+    """Starts processes that find the stand-in, and ends whatever a test leaves behind."""
+    package = tmp_path / "pymobiledevice3" / "cli"
+    package.mkdir(parents=True)
+    for folder in (package.parent, package):
+        (folder / "__init__.py").touch()
+    (package / "remote.py").write_text(STAND_IN, encoding="utf-8")
+    started = []
+
+    def start(*command, **more):
+        env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(tmp_path), str(ROOT)]), **more}
+        p = subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        started.append(p)
+        return p
+
+    def find(pid):
+        """One that a started process started, which would outlive the test if the tunnel did not end itself."""
+        started.append(psutil.Process(pid))
+        return started[-1]
+
+    start.find = find
+    yield start
+    for p in started:
+        with contextlib.suppress(psutil.NoSuchProcess):
+            p.kill()
+        p.wait(GONE_WITHIN)
+
+
+def app_like(start):
+    """Stands in for the app: a process that is simply there."""
+    return start(sys.executable, "-c", "import time; time.sleep(60)")
+
+
+def is_up(tunnel):
+    return tunnel.stdout.readline().startswith("up")
+
+
+def command_for(pid, asked=None):
+    exe, args = tunnel_service._get_tunneld_command()
+    assert args[-2:] == [str(os.getpid()), args[-1]]
+    return [exe, *args[:-2], str(pid), args[-1] if asked is None else str(asked)]
+
+
+def test_the_tunnel_ends_when_its_app_does(processes):
+    owner = app_like(processes)
+    time.sleep(0.05)
+    tunnel = processes(*command_for(owner.pid))
+    assert is_up(tunnel)
+    time.sleep(STILL_THERE)
+    assert tunnel.poll() is None, "its app is still there"
+    owner.kill()    # what a crash or a force quit looks like from outside
+    owner.wait()
+    tunnel.wait(GONE_WITHIN)
+
+
+def test_a_tunnel_whose_app_has_already_quit_never_starts(processes):
+    """The app was closed while the password prompt was open, and then someone typed the password."""
+    owner = app_like(processes)
+    command = command_for(owner.pid)
+    owner.kill()
+    owner.wait()
+    tunnel = processes(*command)
+    tunnel.wait(GONE_WITHIN)
+    assert "up" not in tunnel.stdout.read()
+
+
+def test_a_newer_process_with_the_same_number_is_not_the_app(processes):
+    """Numbers of processes are used again. The app was there before the tunnel was asked for."""
+    asked = time.time() - 60
+    owner = app_like(processes)
+    tunnel = processes(*command_for(owner.pid, asked))
+    tunnel.wait(GONE_WITHIN)
+    assert "up" not in tunnel.stdout.read() and owner.poll() is None
+
+
+def test_a_tunnel_that_does_not_listen_is_ended_anyway(processes):
+    owner = app_like(processes)
+    time.sleep(0.05)
+    script = f"import tunnel_service as t; t.STOP_TIME = 0.5; t.belong_to(['{owner.pid}', '{time.time()}']); t.run_tunneld_directly()"
+    tunnel = processes(sys.executable, "-c", script, DEAF="1")
+    assert is_up(tunnel)
+    owner.kill()
+    owner.wait()
+    tunnel.wait(GONE_WITHIN)
+
+
+def test_without_a_name_it_belongs_to_whoever_started_it(processes):
+    """How start.sh and build.sh start it."""
+    script = f"import subprocess, sys, time; subprocess.Popen([sys.executable, {str(ROOT / 'main_app.py')!r}, '--tunneld']); time.sleep(60)"
+    starter = processes(sys.executable, "-c", script)
+    tunnel = processes.find(int(starter.stdout.readline().split()[1]))
+    time.sleep(STILL_THERE)
+    assert tunnel.is_running()
+    starter.kill()
+    starter.wait()
+    tunnel.wait(GONE_WITHIN)
+
+
+def test_the_tunnel_part_touches_no_saved_things(processes, tmp_path):
+    """It runs with admin rights, so a folder or file it made would be out of the person's hands."""
+    owner = app_like(processes)
+    time.sleep(0.05)
+    home = tmp_path / "home"
+    home.mkdir()
+    tunnel = processes(*command_for(owner.pid), HOME=str(home), APPDATA=str(home))
+    assert is_up(tunnel)
+    assert list(home.iterdir()) == []
+
+
+@pytest.mark.skipif(tunnel_service.IS_WINDOWS, reason="macOS only")
+def test_a_force_quit_app_takes_its_tunnel_along(processes, tmp_path):
+    """The whole way: the app asks osascript, a shell starts the tunnel in the background, and the app is killed."""
+    fake = tmp_path / "bin" / "osascript"
+    fake.parent.mkdir()
+    (tmp_path / "ask.py").write_text(r"""
+import subprocess, sys
+text = sys.argv[2].removeprefix('do shell script "').removesuffix('" with administrator privileges')
+subprocess.run(["/bin/sh", "-c", text.replace('\\"', '"').replace("\\\\", "\\")], check=True)
+""", encoding="utf-8")
+    fake.write_text(f"""#!/bin/sh\nexec "{sys.executable}" "{tmp_path / 'ask.py'}" "$@"\n""", encoding="utf-8")
+    fake.chmod(0o755)
+    log = tmp_path / "a log.txt"
+    script = f"import time, tunnel_service as t; t.MAC_LOG = {str(log)!r}; print(t.start_tunneld_with_admin(), flush=True); time.sleep(60)"
+    the_app = processes(sys.executable, "-c", script, PATH=f"{fake.parent}:{os.environ['PATH']}")
+    assert the_app.stdout.readline() == "True\n"
+    give_up, said = time.monotonic() + GONE_WITHIN, ""
+    while not said.endswith("\n"):
+        assert time.monotonic() < give_up, said
+        time.sleep(0.05)
+        said = log.read_text(encoding="utf-8") if log.exists() else ""
+    assert said.startswith("up")
+    tunnel = processes.find(int(said.split()[1]))
+    the_app.kill()
+    the_app.wait()
+    tunnel.wait(GONE_WITHIN)

@@ -197,7 +197,7 @@ def test_connect_during_the_first_attempt_shares_it(link, monkeypatch):
 
 def test_closing_lets_go_of_the_phone_and_the_tunnel(link, monkeypatch):
     stopped = []
-    monkeypatch.setattr(tunnel_service, "stop_tunnel", lambda: stopped.append(1))
+    monkeypatch.setattr(tunnel_service, "close_prompt", lambda: stopped.append(1))
     link.connect(udid="mine")
     link.location.set_location(40, -74)
     link.close()
