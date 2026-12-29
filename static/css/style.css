@@ -4,7 +4,7 @@
 
 :root {
     --bg: #0A0A0F;
-    --surface: rgba(15, 15, 22, 0.88);
+    --surface: rgba(15, 15, 22, 0.95);  /* the map shows through, and text on it stays readable over any map */
     --surface-solid: #0F0F16;
     --surface-hover: rgba(139, 92, 246, 0.08);
     --border: rgba(139, 92, 246, 0.12);
@@ -15,10 +15,14 @@
     --accent: #A78BFA;
     --accent-bg: rgba(139, 92, 246, 0.08);
     --accent-glow: rgba(139, 92, 246, 0.15);
+    --fill: linear-gradient(135deg, #7C3AED, #4F46E5);          /* behind white text */
+    --fill-hover: linear-gradient(135deg, #8349F3, #5F5BEE);
     --green: #39FF14;
     --green-bg: rgba(57, 255, 20, 0.1);
-    --red: #FF3366;
+    --red: #FF5277;
     --red-bg: rgba(255, 51, 102, 0.1);
+    --red-fill: #CF1446;                /* behind white text */
+    --red-fill-hover: #E0184F;
     --amber: #FFE031;
     --field: rgba(0, 0, 0, 0.3);
     --button: rgba(255, 255, 255, 0.04);
@@ -46,6 +50,8 @@ body {
 }
 
 .hidden { display: none !important; }
+
+::placeholder { color: var(--text-tertiary); opacity: 1; }
 
 /* ── Top Bar ─────────────────────────────────────── */
 
@@ -141,7 +147,6 @@ body {
     outline: none; transition: all 0.2s;
     letter-spacing: 0.01em;
 }
-#search-input::placeholder { color: var(--text-tertiary); }
 #search-input:focus {
     border-color: var(--border-focus);
     background: var(--surface-solid);
@@ -205,7 +210,7 @@ body {
     -webkit-backdrop-filter: blur(20px) saturate(160%);
     box-shadow: 0 4px 24px rgba(0, 0, 0, 0.4);
     overflow: hidden;
-    transition: border-color 0.3s, opacity 0.3s;
+    transition: border-color 0.3s;
 }
 
 #left-panels, #panel-movement {
@@ -224,7 +229,7 @@ body {
 /* The map credit below it stays readable. */
 #panel-movement { right: 10px; max-height: calc(100vh - var(--topbar-h) - 36px); }
 
-.hud-panel.collapsed { flex: none; opacity: 0.85; border-color: rgba(139, 92, 246, 0.06); }
+.hud-panel.collapsed { flex: none; border-color: rgba(139, 92, 246, 0.06); }
 .hud-panel.collapsed .hud-panel-body { display: none; }
 
 .hud-panel-header {
@@ -325,17 +330,17 @@ body {
 .btn:active:not(:disabled) { transform: scale(0.97); }
 
 .btn-blue {
-    background: linear-gradient(135deg, #8B5CF6, #6366F1);
+    background: var(--fill);
     color: #fff;
     box-shadow: 0 0 12px rgba(139, 92, 246, 0.3);
 }
 .btn-blue:hover:not(:disabled) {
-    background: linear-gradient(135deg, #9B6FF6, #7C7CF1);
+    background: var(--fill-hover);
     box-shadow: 0 0 20px rgba(139, 92, 246, 0.4);
 }
 
-.btn-red { background: var(--red); color: #fff; box-shadow: 0 0 8px var(--red-bg); }
-.btn-red:hover:not(:disabled) { background: #FF5580; box-shadow: 0 0 14px var(--red-bg); }
+.btn-red { background: var(--red-fill); color: #fff; box-shadow: 0 0 8px var(--red-bg); }
+.btn-red:hover:not(:disabled) { background: var(--red-fill-hover); box-shadow: 0 0 14px var(--red-bg); }
 
 .btn-ghost { background: var(--button); color: var(--text-secondary); }
 .btn-ghost:hover:not(:disabled) { background: var(--button-hover); color: var(--text); }
@@ -373,7 +378,7 @@ body {
 }
 .seg-btn:hover { background: var(--button-hover); color: var(--text-secondary); }
 .seg-btn.active {
-    background: linear-gradient(135deg, #8B5CF6, #6366F1);
+    background: var(--fill);
     border-color: var(--accent);
     color: #fff;
     box-shadow: 0 0 8px var(--accent-glow);
@@ -535,13 +540,13 @@ button.saved-pick { cursor: pointer; }
 }
 .joy-btn:hover { background: var(--button-hover); color: var(--text); }
 .joy-btn:active, .joy-btn.active {
-    background: var(--accent);
+    background: var(--fill);
     color: #fff;
     border-color: var(--accent);
     box-shadow: 0 0 10px var(--accent-glow);
 }
 .joy-stop:active, .joy-stop.active {
-    background: var(--red); border-color: var(--red); color: #fff;
+    background: var(--red-fill); border-color: var(--red); color: #fff;
     box-shadow: 0 0 10px var(--red-bg);
 }
 
@@ -669,7 +674,7 @@ body.light #schedule-time { color-scheme: light; }
 .leaflet-control-zoom { display: none; }
 
 .leaflet-control-attribution {
-    background: rgba(10,10,15,0.7) !important;
+    background: var(--surface) !important;
     color: var(--text-tertiary) !important;
     font-size: 11px !important;
     font-family: var(--mono) !important;
@@ -697,7 +702,7 @@ body.light #schedule-time { color-scheme: light; }
     transition: all 0.15s;
 }
 .map-btn:hover {
-    background: var(--surface-hover);
+    background: linear-gradient(var(--surface-hover), var(--surface-hover)), var(--surface-solid);
     color: var(--text);
     border-color: rgba(139, 92, 246, 0.2);
 }
@@ -910,7 +915,7 @@ kbd {
 /* ── Route labels ────────────────────────────────── */
 
 .route-label {
-    background: var(--accent) !important; border: none !important;
+    background: var(--fill) !important; border: none !important;
     color: #fff !important; font-weight: 700 !important;
     font-size: 11px !important; padding: 0 !important;
     font-family: var(--mono) !important;
@@ -1122,7 +1127,7 @@ kbd {
 
 body.light {
     --bg: #F0F2F5;
-    --surface: rgba(255, 255, 255, 0.85);
+    --surface: rgba(255, 255, 255, 0.95);
     --surface-solid: #FFFFFF;
     --surface-hover: rgba(124, 58, 237, 0.06);
     --border: rgba(124, 58, 237, 0.1);
@@ -1130,13 +1135,15 @@ body.light {
     --text: #1A1D24;
     --text-secondary: rgba(26, 29, 36, 0.78);
     --text-tertiary: rgba(26, 29, 36, 0.66);
-    --accent: #7C3AED;
+    --accent: #6D28D9;
     --accent-bg: rgba(124, 58, 237, 0.08);
     --accent-glow: rgba(124, 58, 237, 0.1);
     --green: #166534;
     --green-bg: rgba(22, 101, 52, 0.08);
-    --red: #DC2626;
+    --red: #B91C1C;
     --red-bg: rgba(220, 38, 38, 0.08);
+    --red-fill: #B91C1C;
+    --red-fill-hover: #DC2626;
     --amber: #D97706;
     --field: rgba(26, 29, 36, 0.05);
     --button: rgba(26, 29, 36, 0.07);
@@ -1145,12 +1152,8 @@ body.light {
 }
 
 body.light #topbar { background: rgba(240, 242, 245, 0.92); }
-body.light .hud-panel { background: rgba(255, 255, 255, 0.92); }
 body.light .leaflet-container { background: var(--bg); }
-body.light .btn-blue { color: #fff; }
-body.light .seg-btn.active { color: #fff; }
 body.light .ob-instr-num { color: var(--accent); }
-body.light .leaflet-control-attribution { background: rgba(255, 255, 255, 0.8) !important; }
 body.light .neon-marker-dot {
     background: #7C3AED;
     box-shadow: 0 0 16px rgba(124, 58, 237, 0.4), 0 0 32px rgba(124, 58, 237, 0.15);
