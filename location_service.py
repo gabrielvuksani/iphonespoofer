@@ -298,7 +298,9 @@ class LocationService:
             print(f"[!] The iPhone did not take that: {e!r}")
             raise PhoneError() from e
         self._phone.heard = self._clock.now()
-        self.silent = False
+        if self.silent:
+            self.silent = False
+            self._drop_notices(lambda n: n["until_connected"])
 
     def _put(self, place, new=None):
         self._phone.is_real = False  # also when no answer comes, because it may still have arrived

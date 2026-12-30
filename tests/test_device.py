@@ -229,6 +229,97 @@ def test_a_phone_that_stays_silent_is_tried_once_and_shown(link, clock):
     assert "so the route stopped" in said(link)[0] and "Developer Mode" in said(link)[1] and len(said(link)) == 2
 
 
+STOPPED_ANSWERING = "The iPhone stopped answering. The app is connecting to it again."
+
+
+def state(link):
+    info = link.info()
+    return next((key for key in ("connected", "connecting", "lost") if info[key]), None)
+
+
+def test_a_phone_that_stopped_answering_does_not_count_as_connected(link, clock):
+    """The status says the same as the notice, from that moment on, also while nobody can say which phones are there."""
+    link.location._clock = clock
+    link.connect(udid="mine")
+    link.location.set_location(40, -74)
+    link.phones[USB["address"]].broken = True
+    clock.run(link.location, 10)
+    assert state(link) == "connected" and said(link) == [], "a few missed answers are no reason"
+    clock.run(link.location, 10)
+    seen, link.seen = link.seen, None
+    for look in (lambda: None, link.check, link.check):
+        look()
+        assert said(link) == [STOPPED_ANSWERING] and state(link) == "connecting"
+        assert not link.info()["lost"] and link.info()["udid"] is None and link.tries == 1
+    link.seen = seen
+    link.check()
+    assert state(link) == "connected" and link.tries == 2 and said(link) == []
+
+
+@pytest.mark.parametrize("works", [True, False])
+def test_the_status_goes_on_saying_that_a_silent_phone_is_being_connected(link, clock, monkeypatch, works):
+    link.location._clock = clock
+    link.connect(udid="mine")
+    link.location.set_location(40, -74)
+    go_silent(link, clock)
+    if not works:
+        link.refuse = {USB["address"]}
+    seen = []
+    for thing, name in ((link.location, "detach"), (link.devices, "disconnect"), (link.devices, "_find_tunnel")):
+        def held(*args, real=getattr(thing, name), **kwargs):
+            seen.append(state(link))
+            result = real(*args, **kwargs)
+            seen.append(state(link))
+            return result
+        monkeypatch.setattr(thing, name, held)
+    link.check()
+    assert set(seen) == {"connecting"} and len(seen) >= 8
+    assert state(link) == ("connected" if works else None), "and when it failed it is not connecting any more"
+    assert not link.info()["lost"] and len(said(link)) == (0 if works else 1)
+
+
+def test_a_silent_phone_that_is_not_listed_any_more_is_lost(link, clock):
+    link.location._clock = clock
+    link.connect(udid="mine")
+    link.location.set_location(40, -74)
+    go_silent(link, clock)
+    link.seen = {}
+    link.check()
+    assert state(link) == "lost"
+
+
+def test_a_silent_phone_that_answers_a_command_counts_as_connected_again(link, clock):
+    link.location._clock = clock
+    link.connect(udid="mine")
+    link.location.set_location(40, -74)
+    go_silent(link, clock)
+    link.phones[USB["address"]].broken = False
+    link.location.set_location(41, -74)
+    assert state(link) == "connected" and said(link) == []
+    link.check()
+    assert link.tries == 1
+
+
+def test_connect_does_not_share_a_connection_that_went_silent(link, clock):
+    """The page shows how to connect then. Pressing it has to do something."""
+    link.location._clock = clock
+    link.connect(udid="mine")
+    link.location.set_location(40, -74)
+    go_silent(link, clock)
+    assert link.connect()["connected"] and link.tries == 2 and said(link) == []
+
+
+def test_a_command_that_is_missed_while_nothing_is_held_shows_at_once(link):
+    """Nothing else asks the phone then, so the app connects to it again. The page does not go on calling it connected."""
+    link.connect(udid="mine")
+    link.phones[USB["address"]].broken = True
+    with pytest.raises(PhoneError):
+        link.location.set_location(40, -74)
+    assert state(link) == "connecting" and said(link) == []
+    link.check()
+    assert state(link) == "connected" and link.tries == 2
+
+
 def test_a_reset_that_got_no_answer_is_finished_by_connecting_again(link):
     link.connect(udid="mine")
     link.location.set_location(40, -74)
