@@ -1,5 +1,6 @@
 """One movement at a time, and the phone only goes where it was told."""
 
+import concurrent.futures
 import contextlib
 import json
 import threading
@@ -946,7 +947,7 @@ def test_a_late_answer_never_reaches_the_phone(bridge):
         await may_arrive.wait()
         arrived.append(1)
 
-    with pytest.raises(TimeoutError):
+    with pytest.raises(concurrent.futures.TimeoutError):     # before Python 3.11 that is not the same as TimeoutError
         bridge.run(slow(), timeout=0.01)
     bridge.loop.call_soon_threadsafe(may_arrive.set)
     for _ in range(3):
