@@ -1,11 +1,13 @@
 """Which phone is in use, and whether its connection still works."""
 
+import asyncio
 import threading
 import time
 
 import pytest
 import requests
 
+import location_service
 import tunnel_service
 from conftest import Phone
 from connection import Connection
@@ -382,6 +384,112 @@ def test_a_phone_that_does_not_take_its_place_back_never_counts_as_connected(lin
     link.devices._init_connection = deaf
     seen = watched(link, lambda: link.connect(udid="mine"), (link.location, "_put"), (link.location, "detach"), (link.devices, "disconnect"))
     assert seen == [AWAY] * 5 + [PhoneError, AWAY]
+
+
+def being_connected(link, how, takes_it):
+    """The phone is connected again and asked to go back to its place. It has not answered yet, and does so when told to."""
+    link.connect(udid="mine")
+    link.location.set_location(40, -74)
+    asked, answer = threading.Event(), threading.Event()
+
+    class Slow(Phone):
+        async def set(self, lat, lon):
+            asked.set()
+            await asyncio.get_running_loop().run_in_executor(None, answer.wait, 5)
+            await super().set(lat, lon)
+
+    async def connect(address, port):
+        link.devices.simulator = link.phones["again"] = Slow()
+        link.devices.simulator.broken = not takes_it
+
+    def act():
+        try:
+            link.connect(udid="mine") if how == "pressed" else link.check()
+        except Problem as e:
+            failed.append(str(e))
+
+    link.devices._init_connection, failed = connect, []
+    link.seen["mine"] = [{**USB, "port": 99}]       # so the app picks it up again by itself too
+    connecting = threading.Thread(target=act)
+    connecting.start()
+    assert asked.wait(5)
+
+    def go_on():
+        answer.set()
+        connecting.join(5)
+        assert not connecting.is_alive()
+        return failed + said(link)
+
+    return go_on
+
+
+def answers(command):
+    """What each command says, in its own thread, because one that waits would hold up the test."""
+    said = []
+
+    def give():
+        try:
+            command()
+            said.append("done")
+        except Problem as e:
+            said.append(type(e))
+
+    thread = threading.Thread(target=give)
+    thread.start()
+    return thread, said
+
+
+STARTED = {
+    "a track": lambda s: s.start_route(ROUTE, 5, track=True),
+    "a route": lambda s: s.start_route(ROUTE, 5),
+    "a wander": lambda s: s.start_wander(41, -74, 100, 5),
+    "a key": lambda s: s.start_joystick("n", 5, press="key"),
+    "a Warp": lambda s: s.set_location(41, -74),
+}
+
+
+@pytest.mark.parametrize("lets_go", ["at once", "late"])
+@pytest.mark.parametrize("how", ["pressed", "by itself"])
+@pytest.mark.parametrize("takes_it", [True, False])
+def test_a_phone_that_is_being_connected_is_not_there_yet(link, monkeypatch, takes_it, how, lets_go):
+    """What someone presses meanwhile hears that there is none. When it fails, nothing was waiting for it, so nothing was
+    interrupted, whoever gets the lock first."""
+    monkeypatch.setattr(location_service, "find_roads", lambda points, called_off: points)
+    go_on, real = being_connected(link, how, takes_it), link._let_go
+    if lets_go == "late":
+        monkeypatch.setattr(link, "_let_go", lambda: (time.sleep(0.05), real()))
+    given = [answers(lambda start=start: start(link.location)) for start in STARTED.values()]
+    for thread, _ in given:
+        thread.join(1)
+    before = [list(said) for _, said in given]
+    told = go_on()
+    assert before == [[NoPhone]] * len(STARTED)
+    assert told == ([] if takes_it else ["The iPhone did not answer. Unlock it, check the connection, and press Connect."])
+    assert link.info()["connected"] == takes_it and link.location.status()["moving"] is None
+    if takes_it:
+        link.location.start_route(ROUTE, 5, track=True)
+        assert link.location.status()["moving"] == "route", "a new one works at once"
+
+
+@pytest.mark.parametrize("how", ["pressed", "by itself"])
+@pytest.mark.parametrize("takes_it", [True, False])
+def test_a_reset_pressed_while_a_phone_is_being_connected_is_done_or_kept(link, takes_it, how):
+    go_on = being_connected(link, how, takes_it)
+    thread, answer = answers(link.location.clear_location)
+    go_on()
+    thread.join(5)
+    phone = link.phones["again"]
+    if takes_it:
+        assert answer == ["done"] and phone.sent == [(40, -74)] and phone.cleared == 1
+    else:
+        assert answer == [NoPhone] and phone.cleared == 0 and link.location.get_current() is None
+        link.devices._init_connection = lambda address, port, phone=phone: asyncio.sleep(0, setattr(link.devices, "simulator", phone))
+        phone.broken = False
+        link.connect(udid="mine")
+        assert phone.sent == [] and phone.cleared == 1
+    link.location.detach()
+    link.location.attach(back := Phone(), link.devices.bridge, "mine")
+    assert back.sent == [] and back.cleared == 0 and link.location.status()["real"], "done once is done"
 
 
 def test_a_phone_that_the_app_connects_again_is_not_lost_any_more(link):

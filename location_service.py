@@ -237,7 +237,7 @@ class LocationService:
 
     def attach(self, simulator, bridge, phone):
         """Use this connection. A phone gets its own place back after a short absence. A new one is left alone.
-        Nothing begins before that is done. When it fails nothing begins at all, and detach() has to follow."""
+        Only once that is done is it there for commands. So when it fails, nothing was waiting for it."""
         with self._lock:
             self._leave()
             if self._phone is None or phone != self._phone.udid:
@@ -245,19 +245,16 @@ class LocationService:
                     self._asked = [move for move in self._asked if not move.error]
                     self._latest = None
                     self._phone, self._undo, self._route = self._known.setdefault(phone, KnownPhone(phone)), None, None
-            with self._line:            # what came in while there was none is not for this one either
-                self._simulator, self._bridge, self._since = simulator, bridge, Order().arrived
             place = self._phone.place
             away = place is not None and self._clock.now() - self._phone.heard >= AWAY_ALLOWED
-            try:
-                if away or self._phone.wants_reset:
-                    self._reset()
-                elif place:
-                    self._put(place)
-                    self._hold()
-            except PhoneError:
-                self._since = math.inf
-                raise
+            self._bridge = bridge
+            if away or self._phone.wants_reset:
+                self._reset(simulator)
+            elif place:
+                self._put(place, simulator)
+            with self._line:            # what came in while there was none is not for this one either
+                self._simulator, self._since = simulator, Order().arrived
+            self._hold()
             self._drop_notices(lambda n: n["until_connected"])
             if away:
                 self.report("Your iPhone was away for a while, so it is back at its real location.", "warning")
@@ -288,6 +285,7 @@ class LocationService:
             self._simulator, self._bridge, self.silent = None, None, False
 
     # ── Talking to the phone (only with the lock) ──────────
+    # Over the connection in use, or over a new one that is not there for commands yet.
 
     @property
     def _place(self):
@@ -302,16 +300,17 @@ class LocationService:
         self._phone.heard = self._clock.now()
         self.silent = False
 
-    def _put(self, place):
+    def _put(self, place, new=None):
         self._phone.is_real = False  # also when no answer comes, because it may still have arrived
-        self._send(self._simulator.set, *place)
+        self._send((new or self._simulator).set, *place)
         self._phone.place, self._phone.wants_reset = place, False
 
-    def _reset(self):
+    def _reset(self, new=None):
         """Back to real GPS. Until the phone has confirmed it, or a new place is chosen, it gets no place by itself."""
         self._phone.wants_reset = True
-        if self._simulator:
-            self._send(self._simulator.clear)
+        simulator = new or self._simulator
+        if simulator:
+            self._send(simulator.clear)
             self._phone.wants_reset, self._phone.is_real = False, True
         self._phone.place = self._undo = None
 

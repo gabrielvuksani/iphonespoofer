@@ -307,7 +307,7 @@ def test_nothing_more_is_sent_while_a_connection_ends(service, bridge, clock):
 
 
 def test_nothing_begins_on_a_connection_that_did_not_take_the_place_back(service, bridge):
-    """A Warp waits while the phone is asked to go back to where it was. It never answers, so it was never connected."""
+    """A Warp is given while the phone is asked to go back to where it was. It never answers, so it was never connected."""
     service.set_location(*HOME)
     service.detach()
     asked, said = [], []
@@ -322,17 +322,15 @@ def test_nothing_begins_on_a_connection_that_did_not_take_the_place_back(service
 
     class Deaf(Phone):
         async def set(self, lat, lon):
-            if not asked:
-                waiting.start()
-                while not waits(service, "place"):
-                    time.sleep(0.001)
             asked.append((lat, lon))
+            waiting.start()
+            waiting.join(5)
             raise OSError("no answer")
 
     with pytest.raises(PhoneError):
         service.attach(Deaf(), bridge, "mine")
     waiting.join(5)
-    assert asked == [HOME] and said == [ConnectionEnded]
+    assert asked == [HOME] and said == [NoPhone]
     service.detach()
     service.attach(back := Phone(), bridge, "mine")
     service.set_location(*ROME)

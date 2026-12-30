@@ -11,8 +11,9 @@ With two windows a late message can make their order go round in a circle. Then 
 right before the first one there that was given after it.
 
 A command belongs to the connection that was there when its message reached the app. What has not begun when that one
-ends, ends with it, whichever iPhone comes next. When there was none it is for none. Only a Reset waits for its iPhone. Whoever ends the connection names the
-starts it called off, so those stay silent, and every other command says so itself.
+ends, ends with it, whichever iPhone comes next. When there was none it is for none, and an iPhone is only there once it
+has its place back. Only a Reset waits for its iPhone. Whoever ends the connection names the starts it called off, so
+those stay silent, and every other command says so itself.
 """
 
 import random
@@ -150,24 +151,27 @@ class Model:
             self.known[self.target] = self.place, self.real, self.wants_reset
             self.place, self.real, self.wants_reset = self.known.get(phone, (None, False, False))
             self.target, self.undo, self.refused, self.line, self.no_road = phone, None, None, [], []
-        self.connected = True
         self.connections += 1
-        self.times += 1
         self.log.append(("connect", phone))
         if self.place or self.wants_reset:
             self.at_phone = RESTORING
+        else:
+            self._is_there()
 
     def _restored(self, well):
-        """It counts as connected only now. When the phone did not answer, that connection is over too."""
+        """When the phone did not answer it never was connected, so there is nothing to end and nothing to tell."""
         self.log.append(("restored", well))
-        if not well:
-            self.lose(on_purpose=False)
-            self.told.pop()     # the app does that itself, so nobody gets an answer
-        elif self.wants_reset:
-            self._act(Command(0, 0, "reset"))
-        else:
-            self._send(self.place)
+        if well:
+            if self.wants_reset:
+                self._act(Command(0, 0, "reset"))
+            else:
+                self._send(self.place)
+            self._is_there()
         self._go_on()
+
+    def _is_there(self):
+        self.connected = True
+        self.times += 1
 
     def _is_gone(self):
         """Over at last. Gives back what that ended."""
@@ -676,7 +680,13 @@ def named():
         "a Start is given without an iPhone, and read once it is back": [
             *after(c(2, "place", B)), back, ("lose", False), ("arrive", late := c(3, "route", C)), again, back, ("read", late), *sent(c(4, "place", C))],
         "a Warp is given and read without an iPhone": [*after(c(2, "place", B)), back, ("lose", False), *sent(c(3, "place", C)), again, back],
-        "a new Warp while the same iPhone is connecting": [*after(c(2, "place", B)), back, ("lose", False), again, *sent(c(3, "place", C)), back, back],
+        "a Warp while the same iPhone is connecting, and one after it": [
+            *after(c(2, "place", B)), back, ("lose", False), again, *sent(c(3, "place", C)), back, *sent(c(4, "place", D))],
+        "a Warp is given while the iPhone is connecting, and read once it is there": [
+            *after(c(2, "place", B)), back, ("lose", False), again, ("arrive", early := c(3, "place", C)), back, ("read", early)],
+        "a Start is given while the iPhone does not take its place back": [
+            *after(c(2, "place", B)), back, ("lose", False), again, *sent(c(3, "route", C, roads=True), c(4, "route", D)), ("phone_answers", False)],
+        "a Reset while the same iPhone is connecting": [*after(c(2, "place", B)), back, ("lose", False), again, *sent(c(3, "reset")), back],
         "a Warp is given while the iPhone does not take its place back": [
             *after(c(2, "place", B)), back, ("lose", False), again, *sent(c(3, "place", C), c(4, "reset")), ("phone_answers", False), again, back],
         "a Reset waits for its own iPhone, not for the next": [
