@@ -123,6 +123,7 @@ The Mac build runs on the kind of Mac that made it, and `build.sh` ends by sayin
 | `main_app.py` | Starts the app and its window |
 | `app.py` | The local server the page talks to |
 | `connection.py` | The phone in use: connecting, noticing it is gone, picking it up again |
+| `link.py` | What the app knows about its connection, for the badge and the message |
 | `device_manager.py` | Finds phones and connects to one |
 | `location_service.py` | Moves the phone: places, routes, wander, joystick |
 | `tunnel_service.py` | The admin connection to the phone |
