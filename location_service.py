@@ -219,7 +219,7 @@ class LocationService:
         self._line = threading.Lock()   # for a look at the order of the commands. Never held while the phone is asked
         self._asked = []            # what has not begun, in the order it was given: it waits, looks up its roads, or failed to
         self._latest = None         # the last one that had its turn, also when it is over
-        self._since = 0             # what came in before this was for a connection that is over. While one ends, all of it is
+        self._since = 0             # what came in before this is not for the connection in use. While one ends, nothing is
         self._last = {}             # (page, what) -> the last command of that page that did this, so a late one is known
         self._move = None           # what is moving the phone now, or holding it still
         self._route = None
@@ -245,7 +245,8 @@ class LocationService:
                     self._asked = [move for move in self._asked if not move.error]
                     self._latest = None
                     self._phone, self._undo, self._route = self._known.setdefault(phone, KnownPhone(phone)), None, None
-            self._simulator, self._bridge = simulator, bridge
+            with self._line:            # what came in while there was none is not for this one either
+                self._simulator, self._bridge, self._since = simulator, bridge, Order().arrived
             place = self._phone.place
             away = place is not None and self._clock.now() - self._phone.heard >= AWAY_ALLOWED
             try:

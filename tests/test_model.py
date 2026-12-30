@@ -11,7 +11,7 @@ With two windows a late message can make their order go round in a circle. Then 
 right before the first one there that was given after it.
 
 A command belongs to the connection that was there when its message reached the app. What has not begun when that one
-ends, ends with it, whichever iPhone comes next. Only a Reset waits for its iPhone. Whoever ends the connection names the
+ends, ends with it, whichever iPhone comes next. When there was none it is for none. Only a Reset waits for its iPhone. Whoever ends the connection names the
 starts it called off, so those stay silent, and every other command says so itself.
 """
 
@@ -45,7 +45,7 @@ class Command:
         self.stops = stops      # for a Stop: what kind
         self.roads = roads      # a route whose roads are looked up first
         self.arrived = None
-        self.ended = None       # how many connections had ended by then
+        self.known_as = None    # which connection there was then, or which time without one
         self.answer = None
 
     def is_after(self, other):
@@ -74,7 +74,7 @@ class Model:
         self.target, self.known = "mine", {}    # the phone in use, and what the app knows about the other one
         self.connections = 1
         self.connected = True
-        self.ended = 0          # how many connections have
+        self.times = 0          # one more whenever a connection begins or ends
         self.leaving = None     # what the end of this one called off, while the phone still answers the last command
         self.told = []          # what the end of each one named
         self.notices = set()    # and what the person was told about it, when nobody had asked for that
@@ -95,7 +95,7 @@ class Model:
 
     def arrive(self, command):
         self.arrivals += 1
-        command.arrived, command.ended = self.arrivals, self.ended
+        command.arrived, command.known_as = self.arrivals, self.times
 
     def read(self, command):
         if command.stops:
@@ -152,6 +152,7 @@ class Model:
             self.target, self.undo, self.refused, self.line, self.no_road = phone, None, None, [], []
         self.connected = True
         self.connections += 1
+        self.times += 1
         self.log.append(("connect", phone))
         if self.place or self.wants_reset:
             self.at_phone = RESTORING
@@ -178,7 +179,7 @@ class Model:
         if ended and not self.on_purpose:
             self.notices.add(f"The connection to the iPhone was interrupted, so the {ended} stopped.")
         self.moving, self.leaving, self.connected = None, None, False
-        self.ended += 1
+        self.times += 1
         self.log.append(("gone",))
         return ended
 
@@ -202,7 +203,7 @@ class Model:
             return SKIPPED
         if command.phone != self.target:
             return OTHER_PHONE
-        if command.kind != "reset" and (self.leaving is not None or command.ended < self.ended):
+        if command.kind != "reset" and (self.leaving is not None or command.known_as < self.times):
             return ENDED
         if is_late:
             self._has_turn(command)
@@ -672,6 +673,9 @@ def named():
         "roads come back after a Stop and a switch": [
             *after(c(2, "place", B)), back, *sent(roads, stop), ("lose", True), other, ("roads", roads, True)],
         "roads fail after the same iPhone is back": [*after(c(2, "place", B)), back, *sent(roads), ("lose", False), again, back, ("roads", roads, False)],
+        "a Start is given without an iPhone, and read once it is back": [
+            *after(c(2, "place", B)), back, ("lose", False), ("arrive", late := c(3, "route", C)), again, back, ("read", late), *sent(c(4, "place", C))],
+        "a Warp is given and read without an iPhone": [*after(c(2, "place", B)), back, ("lose", False), *sent(c(3, "place", C)), again, back],
         "a new Warp while the same iPhone is connecting": [*after(c(2, "place", B)), back, ("lose", False), again, *sent(c(3, "place", C)), back, back],
         "a Warp is given while the iPhone does not take its place back": [
             *after(c(2, "place", B)), back, ("lose", False), again, *sent(c(3, "place", C), c(4, "reset")), ("phone_answers", False), again, back],

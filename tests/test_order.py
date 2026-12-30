@@ -304,6 +304,19 @@ def test_what_is_still_being_read_ends_with_its_connection(page, phone, bridge, 
         assert again.finish() == 200, "a new one works at once"
 
 
+@pytest.mark.parametrize("command", [*KINDS, "warp"])
+def test_what_was_given_without_an_iphone_does_not_wait_for_one(page, bridge, command):
+    """Read a moment earlier it would have been refused. How long that takes must not decide where the iPhone goes."""
+    path, body = {**KINDS, **OTHERS}[command]
+    app.connection.location.detach()
+    late = page.give(path, **body)
+    late.begin()
+    app.connection.location.attach(back := Phone(), bridge, "mine")
+    assert late.finish() == 410 and moving() is None and status()["location"] == HOME
+    assert not went_near(back, (48.0, 2.0)) and not went_near(back, tuple(ROME.values()))
+    assert page.do(path, **body) == 200, "a new one works at once"
+
+
 def test_a_reset_that_is_still_being_read_reaches_its_iphone(page, bridge):
     late = page.give("/api/location/clear")
     late.begin()
