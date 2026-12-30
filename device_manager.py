@@ -186,12 +186,6 @@ class DeviceManager:
         self._provider = self._rsd = None
 
     def info(self):
-        tunnel = self.tunnel or {}
-        return {
-            "connected": bool(tunnel),
-            "udid": tunnel.get("udid"),
-            "connection_type": tunnel.get("type"),
-            "name": self._about.get("name"),
-            "ios_version": self._about.get("ios_version"),
-            "model": self._about.get("model"),
-        }
+        """About the phone it is connected to."""
+        return {"udid": self.tunnel["udid"], "connection_type": self.tunnel["type"],
+                **{key: self._about.get(key) for key in ("name", "ios_version", "model")}}

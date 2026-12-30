@@ -318,6 +318,101 @@ def test_a_connection_that_ended_by_itself_is_lost(link):
     assert not link.info()["lost"], "now someone knows, because the answer says so"
 
 
+def watched(link, act, *halfway):
+    """What the status says while each of these is held up, and after it. It never waits for them."""
+    seen = []
+
+    def look():
+        info = link.info()
+        seen.append((info["connected"], info["lost"]))
+
+    def held(real):
+        def slow(*args, **kwargs):
+            asking = threading.Thread(target=look)
+            asking.start()
+            asking.join(2)
+            assert not asking.is_alive(), "the status waits"
+            return real(*args, **kwargs)
+        return slow
+
+    for thing, name in halfway:
+        setattr(thing, name, held(getattr(thing, name)))
+    try:
+        act()
+    except Problem as e:
+        seen.append(type(e))
+    finally:
+        for thing, name in halfway:
+            delattr(thing, name)
+    look()
+    return seen
+
+
+CONNECTED, AWAY, LOST = (True, False), (False, False), (False, True)
+
+
+def test_a_lost_phone_counts_as_lost_from_the_first_moment(link):
+    """Closing the old connection can take seconds. A page that looks in between has to know that nobody asked for it."""
+    link.connect(udid="mine")
+    link.location.set_location(40, -74)
+    link.seen = {}
+    assert watched(link, link.check, (link.location, "detach"), (link.devices, "disconnect")) == [LOST, LOST, LOST]
+    assert not any(link.info()[key] for key in ("udid", "name", "connection_type"))
+
+
+def test_a_phone_counts_as_connected_once_its_place_is_set_again(link):
+    link.connect(udid="mine")
+    link.location.set_location(40, -74)
+    link.connect(udid="yours")
+    assert watched(link, lambda: link.connect(udid="mine"), (link.location, "attach"), (link.location, "_put")) == [AWAY, AWAY, CONNECTED]
+    assert link.info()["udid"] == "mine"
+
+
+def test_a_phone_that_does_not_take_its_place_back_never_counts_as_connected(link):
+    """Another window said that it was connected, and never that it was not."""
+    link.connect(udid="mine")
+    link.location.set_location(40, -74)
+    link.connect(udid="yours")
+    real = link.devices._init_connection
+
+    async def deaf(address, port):
+        await real(address, port)
+        link.devices.simulator.broken = True
+
+    link.devices._init_connection = deaf
+    seen = watched(link, lambda: link.connect(udid="mine"), (link.location, "_put"), (link.location, "detach"), (link.devices, "disconnect"))
+    assert seen == [AWAY] * 5 + [PhoneError, AWAY]
+
+
+def test_a_phone_that_the_app_connects_again_is_not_lost_any_more(link):
+    link.connect(udid="mine")
+    link.location.set_location(40, -74)
+    link.seen["mine"] = [{**USB, "port": 99}]
+    assert watched(link, link.check, (link.location, "detach"), (link.location, "_put")) == [LOST, LOST, CONNECTED]
+
+
+def test_the_status_does_not_wait_while_a_phone_connects(link):
+    """Its name and the rest come all at once, also when it is slow."""
+    asked, answer = threading.Event(), threading.Event()
+    real = link.location.attach
+
+    def slow(*about):
+        asked.set()
+        answer.wait(5)
+        real(*about)
+
+    link.location.attach = slow
+    connecting = threading.Thread(target=lambda: link.connect(udid="mine"))
+    connecting.start()
+    assert asked.wait(5)
+    began = time.monotonic()
+    info = link.info()
+    assert time.monotonic() - began < 0.5 and info["connecting"] and not info["connected"] and info["udid"] is None
+    answer.set()
+    connecting.join(5)
+    assert link.info()["connected"] and not link.info()["connecting"]
+
+
 def test_a_pulled_cable_is_an_interruption(link):
     link.connect(udid="mine")
     link.location.start_route(ROUTE, 5, track=True)
