@@ -993,3 +993,12 @@ def test_the_page_answers_while_the_phone_is_slow(connected):
 def test_saved_json_is_plain(client):
     client.post("/api/saved", json={"name": "Caf\u00e9", "lat": 1, "lon": 2})
     assert json.loads(Path(storage.places.path).read_text(encoding="utf-8"))[0]["name"] == "Caf\u00e9"
+
+
+def test_the_status_reads_the_connection_first(client, monkeypatch):
+    """So it never names a newer iPhone than the one whose place it shows."""
+    read = []
+    for thing, name in ((app.connection, "info"), (app.connection.location, "status")):
+        monkeypatch.setattr(thing, name, lambda name=name, real=getattr(thing, name): (read.append(name), real())[1])
+    client.get("/api/status")
+    assert read == ["info", "status"]

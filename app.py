@@ -108,8 +108,8 @@ def index():
 @app.route("/api/status")
 def api_status():
     """Everything the page shows that can change by itself."""
-    about = connection.location.status()  # first, so the page never names a newer phone than it shows
-    return jsonify({"phone": connection.info(), **about})
+    phone = connection.info()   # first, so the page never names a newer phone than it shows
+    return jsonify({"phone": phone, **connection.location.status()})
 
 
 @app.route("/api/notices/<int:notice_id>", methods=["DELETE"])
