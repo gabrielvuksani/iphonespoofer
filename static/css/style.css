@@ -861,6 +861,7 @@ kbd {
     animation: slideDown 0.15s ease;
 }
 #device-dropdown.hidden { display: none; }
+#device-dropdown .empty-state { padding: 8px 10px; }
 
 .device-option {
     display: flex; align-items: center; gap: 8px;
