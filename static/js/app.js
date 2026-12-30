@@ -17,9 +17,7 @@ let teleportMode = false;
 let followMode = false;
 let coordFormat = localStorage.getItem("coord_fmt") || "dd";
 let lightTheme = localStorage.getItem("theme") === "light";
-let searchTimer = null;
-let searchTurn = 0;             // only the newest search may show what it found
-let menuPress = null;           // the press that waits for the list of iPhones. Only as long as it does, the menu opens
+let searchTimer = null;         // while a search waits for the next letter
 
 const NEW_YORK = [40.7128, -74.006];
 
@@ -102,10 +100,12 @@ async function request(method, path, body, signal) {
     try {
         answer = await fetch(path, options);
     } catch (e) {
+        checkWanted(signal);
         throw new Error("The app is not answering. Close it and open it again.");
     }
     if (answer.headers.get("Content-Type")?.startsWith("application/gpx")) return answer.blob();
     const data = await answer.json().catch(() => ({}));
+    checkWanted(signal);
     if (!answer.ok) {
         const error = new Error(data.error || "Something went wrong. Try again.");
         error.answered = true;
@@ -113,6 +113,22 @@ async function request(method, path, body, signal) {
         throw error;
     }
     return data;
+}
+/** One that was called off has nothing to tell, however far it got. */
+function checkWanted(signal) {
+    if (signal?.aborted) throw Object.assign(new Error("Called off"), { skipped: true });
+}
+/** Ask for something only to show it, when that can take long. A browser has room for six requests, and whatever comes next
+    waits until one is over, also Stop. So there is one of each kind: a newer one ends the older, and so does stopAsking(). */
+const asking = {};              // what is on its way
+async function ask(what, path) {
+    stopAsking(what);
+    const mine = asking[what] = new AbortController();
+    try { return await request("GET", path, null, mine.signal); } finally { if (asking[what] === mine) delete asking[what]; }
+}
+function stopAsking(what) {
+    asking[what]?.abort();
+    delete asking[what];
 }
 /** A request that changes something, so a status that was asked for before is out of date. */
 async function change(method, path, body, signal) {
@@ -356,11 +372,8 @@ function shortId(udid) { return "\u2026" + udid.slice(-8); }
 async function toggleDeviceMenu() {
     const menu = $("device-dropdown"), badge = $("device-badge");
     if (!menu.classList.contains("hidden")) return closeDeviceMenu();
-    const mine = menuPress = {};
     let phones = [], failed = null;
-    try { phones = await get("/api/devices"); } catch (e) { failed = e.message; }
-    if (menuPress !== mine) return;
-    menuPress = null;
+    try { phones = await ask("iPhones", "/api/devices"); } catch (e) { if (e.skipped) return; failed = e.message; }
     menu.replaceChildren(...phones.map(phone => {
         const option = element("button", "device-option");
         option.append(element("span", "mono", "iPhone " + shortId(phone.udid)),
@@ -384,7 +397,7 @@ async function toggleDeviceMenu() {
 }
 
 function closeDeviceMenu() {
-    menuPress = null;
+    stopAsking("iPhones");
     show("device-dropdown", false);
     $("device-badge").setAttribute("aria-expanded", "false");
 }
@@ -410,7 +423,7 @@ function startMap() {
 
     // Open near the person, unless they have already gone somewhere.
     const start = map.getCenter();
-    get("/api/default-location").then(d => {
+    ask("start", "/api/default-location").then(d => {
         if (!chosen && !shown?.location && map.getCenter().equals(start)) map.setView([d.lat, d.lon], 13);
     }).catch(e => console.warn(e));
 }
@@ -662,11 +675,16 @@ function setUpSearch() {
     });
 }
 
-/** Whatever is still on its way will not show. */
 function endSearch() {
-    clearTimeout(searchTimer);
-    searchTurn++;
+    stopSearching();
     hideSearch();
+}
+
+/** Whatever is still on its way will not show. */
+function stopSearching() {
+    clearTimeout(searchTimer);
+    searchTimer = null;
+    stopAsking("search");
 }
 
 function hideSearch() {
@@ -682,12 +700,11 @@ function highlight(item) {
 
 /** While someone types this stays quiet. Enter always gives an answer. */
 async function search(enter) {
-    clearTimeout(searchTimer);
-    const input = $("search-input"), box = $("search-results"), query = input.value.trim(), turn = ++searchTurn;
+    stopSearching();
+    const input = $("search-input"), box = $("search-results"), query = input.value.trim();
     if (!query) return;
     let results = [], failed = null;
-    try { results = await get("/api/search?q=" + encodeURIComponent(query)); } catch (e) { failed = e.message; }
-    if (turn !== searchTurn) return;
+    try { results = await ask("search", "/api/search?q=" + encodeURIComponent(query)); } catch (e) { if (e.skipped) return; failed = e.message; }
     hideSearch();
     box.replaceChildren(...results.map(result => {
         const item = element("button", "search-item"), icon = element("div", "search-item-icon");
@@ -981,9 +998,10 @@ async function clearRoute() {
 
 /** A route this page did not start, as after a reload. Late answers do not replace what came since. */
 async function showCurrentRoute() {
+    if (asking.route) return; // every status comes here, so a slow answer would never arrive if the next one ended it
     const old = route;
     try {
-        const current = await get("/api/route");
+        const current = await ask("route", "/api/route");
         if (route !== old || starting || ![shown.lookup?.id, shown.moving === "route" && shown.route.id].includes(current.id)) return;
         if (current.id !== old.id) {
             useSettings(current.speed_kmh, current.mode);
@@ -1200,7 +1218,7 @@ function goToRow(row, key) {
 }
 
 function closeWhatIsOpen() {
-    if (menuPress || !$("device-dropdown").classList.contains("hidden")) { closeDeviceMenu(); $("device-badge").focus(); }
+    if (asking.iPhones || !$("device-dropdown").classList.contains("hidden")) { closeDeviceMenu(); $("device-badge").focus(); }
     else if ($("search-results").classList.contains("visible") || document.activeElement === $("search-input")) endSearch();
     else document.querySelectorAll(".inline-form:not(.hidden)").forEach(form => form.close());
 }
