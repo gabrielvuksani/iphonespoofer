@@ -108,8 +108,8 @@ def index():
 @app.route("/api/status")
 def api_status():
     """Everything the page shows that can change by itself."""
-    phone = connection.info()   # first, so the page never names a newer phone than it shows
-    return jsonify({"phone": phone, **connection.location.status()})
+    link = connection.location.link.now     # once, so badge and message agree. And first, so no newer phone is named than shown
+    return jsonify({"phone": connection.info(link), **connection.location.status(link)})
 
 
 @app.route("/api/notices/<int:notice_id>", methods=["DELETE"])

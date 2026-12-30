@@ -45,6 +45,11 @@ def moving_now(service):
     return service.status()["moving"]
 
 
+def is_silent(service):
+    """It stopped answering, so the app connects to it again."""
+    return service.link.now.stage == "again"
+
+
 def undo(service, shown=None):
     """Like the page, it says which place the button showed."""
     service.undo(**(shown or service.status()["undo"] or {"lat": 0, "lon": 0}))
@@ -818,7 +823,7 @@ def test_a_place_that_can_no_longer_be_held_says_so(service, phone, clock):
     assert service.status()["notices"] == []
     clock.run(service, 10)
     assert "connecting to it again" in service.status()["notices"][-1]["text"]
-    assert service.silent
+    assert is_silent(service)
 
 
 @pytest.mark.parametrize("kind, paused", [("route", False), ("route", True), ("wander", False), ("joystick", False)])
@@ -848,7 +853,7 @@ def test_a_phone_that_only_missed_a_command_is_left_connected(service, phone):
     phone.broken = True
     with pytest.raises(PhoneError):
         service.set_location(*PARIS)
-    assert not service.silent
+    assert not is_silent(service)
 
 
 def test_a_phone_that_answers_again_is_not_silent_any_more(service, phone, clock):
@@ -856,10 +861,10 @@ def test_a_phone_that_answers_again_is_not_silent_any_more(service, phone, clock
     service.start_route(STREET, 5)
     phone.broken = True
     clock.run(service, 10)
-    assert service.silent
+    assert is_silent(service)
     phone.broken = False
     service.set_location(*HOME)
-    assert not service.silent
+    assert not is_silent(service)
 
 
 def test_a_missed_command_counts_when_nothing_else_would_notice(service, phone, bridge):
@@ -867,15 +872,15 @@ def test_a_missed_command_counts_when_nothing_else_would_notice(service, phone, 
     phone.broken = True
     with pytest.raises(PhoneError):
         service.set_location(*HOME)
-    assert service.silent
+    assert is_silent(service)
     service.attach(phone, bridge, "mine")
-    assert not service.silent
+    assert not is_silent(service)
     phone.broken = False
     service.set_location(*HOME)
     phone.broken = True
     with pytest.raises(PhoneError):
         service.clear_location()
-    assert service.silent
+    assert is_silent(service)
 
 
 def test_an_undo_with_nothing_to_undo_leaves_a_route_running(service):
@@ -1318,7 +1323,7 @@ def test_a_route_is_only_finished_when_the_phone_took_its_last_place(service, ph
     state = service.status()
     assert state["moving"] is None and not state["route"]["completed"]
     assert state["route"]["progress_pct"] < 100
-    assert "so the route stopped" in state["notices"][-1]["text"]
+    assert "so the route stopped" in state["notices"][0]["text"]
 
 
 def test_a_last_place_that_is_taken_at_the_second_try_finishes_the_route(service, phone, clock):

@@ -109,7 +109,7 @@ class Clock:
             self.page()
             due = self._next()
             with self._changed:
-                self.time = end if due is None or due > end else due
+                self.time = max(self.time, end if due is None or due > end else due)    # a phone can take its time too
                 self._changed.notify_all()
             if self.time >= end:
                 return self.settle(service)

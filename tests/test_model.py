@@ -467,10 +467,12 @@ class Stage:
         self.answers[command] = answer
 
     def state(self):
-        s = self.service.status()
+        """Without what the state of the connection says. That depends on whether the phone answers and not on the order,
+        and tests/test_silence.py holds the app to it."""
+        s, about_the_connection = self.service.status(), self.service.link.now.notices
         return {**{key: s[key] for key in ("location", "undo", "real", "moving")}, "whose": s["speed_kmh"],
                 "lookup": s["lookup"] and ("failed" if s["lookup"]["error"] else "going on"), "sent": self.sent[:],
-                "target": s["target"], "notices": sorted(n["text"] for n in s["notices"]), "told": self.told[:]}
+                "target": s["target"], "notices": sorted(n["text"] for n in s["notices"] if n not in about_the_connection), "told": self.told[:]}
 
 
 class Watched:

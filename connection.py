@@ -8,8 +8,7 @@ from errors import PhoneError, Problem, TunnelError
 from location_service import LocationService
 
 LOOK_EVERY = 3  # seconds
-NO_PHONE = dict.fromkeys(("udid", "connection_type", "name", "ios_version", "model"), None) | {"connected": False, "lost": False}
-AGAIN = {**NO_PHONE, "connecting": True}    # it stopped answering, so the app connects to it again
+ABOUT = ("udid", "connection_type", "name", "ios_version", "model")
 
 
 class Connection:
@@ -18,14 +17,16 @@ class Connection:
         self.location = LocationService()
         self._lock = threading.Lock()       # one attempt to connect at a time
         self._asked = []                    # one for each time someone asked to connect, until that is over
-        self._now = NO_PHONE                # what the page may know. Always replaced whole, so it never says half of two things
         self._may_retry = False             # once for each time the phone goes away
         self._closed = threading.Event()
 
-    def info(self):
+    def info(self, link=None):
         """Never waits, whatever the phone does. It is lost when the last connection ended by itself. One that stopped
         answering is not, because the person has heard about that already."""
-        return {"connecting": bool(self._asked), **(AGAIN if self.location.silent else self._now)}
+        link = link or self.location.link.now
+        about = link.phone if link.stage == "connected" else {}
+        return {**{key: about.get(key) for key in ABOUT}, "connected": link.stage == "connected",
+                "connecting": bool(self._asked) or link.stage == "again", "lost": link.stage == "lost"}
 
     def connect(self, wifi=False, udid=None, retries=10):
         """Connect to a phone. Without a name this shares an attempt that has just worked.
@@ -35,8 +36,8 @@ class Connection:
             tunnel_service.ensure_tunnel()
             with self._lock:
                 stopped = None
-                if udid or not self.devices.tunnel or self.location.silent:
-                    self._now = NO_PHONE
+                if udid or self.location.link.now.stage != "connected":
+                    self.location.link.drop()
                     stopped = self.location.detach(on_purpose=True)
                     try:
                         self._connect(wifi, udid, retries)
@@ -51,16 +52,14 @@ class Connection:
     def _connect(self, wifi=False, udid=None, retries=1):
         """It counts as connected once it has its place back, because only then can it be used."""
         self._may_retry = False
-        self.devices.connect(wifi, udid, retries)
+        simulator, about = self.devices.connect(wifi, udid, retries)
         if self._closed.is_set():
             return
-        about = self.devices.info()     # now, because close() can let go of it while its place is set
         try:
-            self.location.attach(self.devices.simulator, self.devices.bridge, self.devices.wanted)
+            self.location.attach(simulator, self.devices.bridge, about["udid"], about)
         except PhoneError as e:
             self._let_go()
             raise PhoneError("The iPhone did not answer. Unlock it, check the connection, and press Connect.") from e
-        self._now = {**about, "connected": True, "lost": False}
 
     def _let_go(self):
         self.location.detach()
@@ -83,8 +82,7 @@ class Connection:
     def _tell(self, problem):
         """Nobody pressed anything, so a problem has to show by itself. That no phone is there is none."""
         print(f"[*] Not connected: {problem}")
-        if isinstance(problem, (TunnelError, PhoneError)):
-            self.location.report(str(problem), until_connected=True)
+        self.location.link.failed(str(problem) if isinstance(problem, (TunnelError, PhoneError)) else None)
 
     def check(self):
         """Look once. The connection works only while the exact tunnel it uses is there and the phone answers."""
@@ -94,19 +92,17 @@ class Connection:
             tunnels = self.devices.look()
             if tunnels is None:
                 return
-            if self.devices.tunnel:
-                is_listed = self.devices.tunnel in tunnels
-                if is_listed and not self.location.silent:
-                    return
-                self._may_retry = True
-                self._now = AGAIN if is_listed else {**NO_PHONE, "lost": True}  # first, because letting go can take seconds
+            is_here = self.devices.wanted in [t["udid"] for t in tunnels]
+            tries_again = is_here and (self._may_retry or self.devices.tunnel is not None)
+            if self.location.link.looked(self.devices.tunnel in tunnels, tries_again):
+                return
+            if self.devices.tunnel:     # only now, because letting go can take seconds
                 self._let_go()
-            if self.devices.wanted not in [t["udid"] for t in tunnels]:
-                self._may_retry = True
-            elif self._may_retry:
+            if tries_again:
                 self._connect()
+            elif not is_here:
+                self._may_retry = True
         except Problem as e:
-            self._now = {**NO_PHONE, "lost": self._now["lost"]}
             self._tell(e)
         finally:
             self._lock.release()
@@ -116,6 +112,6 @@ class Connection:
         if self._closed.is_set():
             return
         self._closed.set()
-        self._now = NO_PHONE
+        self.location.link.close()
         self._let_go()
         tunnel_service.close_prompt()

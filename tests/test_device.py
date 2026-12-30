@@ -280,14 +280,86 @@ def test_the_status_goes_on_saying_that_a_silent_phone_is_being_connected(link, 
     assert not link.info()["lost"] and len(said(link)) == (0 if works else 1)
 
 
-def test_a_silent_phone_that_is_not_listed_any_more_is_lost(link, clock):
+GAVE_UP = "The iPhone stopped answering. Check the connection and press Connect."
+
+
+def test_a_silent_phone_that_is_not_listed_any_more_is_given_up(link, clock):
+    """It is not lost on top of that, or the page would say that it disconnected too."""
     link.location._clock = clock
     link.connect(udid="mine")
     link.location.set_location(40, -74)
     go_silent(link, clock)
     link.seen = {}
     link.check()
-    assert state(link) == "lost"
+    assert state(link) is None and said(link) == [GAVE_UP]
+
+
+def silent(link, clock):
+    link.location._clock = clock
+    link.connect(udid="mine")
+    link.location.set_location(40, -74)
+    go_silent(link, clock)
+    assert state(link) == "connecting"
+
+
+def while_it_lets_go(link, act):
+    """This happens after the app has decided about the connection, and before it is let go of."""
+    real = link.location.detach
+
+    def detach(*args, **kwargs):
+        link.location.detach = real
+        act()
+        return real(*args, **kwargs)
+
+    link.location.detach = detach
+
+
+def test_an_answer_that_comes_too_late_makes_nothing_connected(link, clock):
+    silent(link, clock)
+    link.refuse, seen = {USB["address"]}, []
+
+    def warp():
+        link.phones[USB["address"]].broken = False
+        link.location.set_location(41, -74)
+        seen.append((state(link), said(link)))
+
+    while_it_lets_go(link, warp)
+    link.check()
+    assert seen == [("connecting", [STOPPED_ANSWERING])]
+    assert state(link) is None and len(said(link)) == 1 and "Developer Mode" in said(link)[0]
+
+
+@pytest.mark.parametrize("is_silent", [False, True])
+def test_a_miss_that_comes_too_late_promises_nothing(link, clock, is_silent):
+    """The iPhone is gone, and only then a movement on it misses its last answer."""
+    if is_silent:
+        silent(link, clock)
+    else:
+        link.location._clock = clock
+        link.connect(udid="mine")
+        link.location.set_location(40, -74)
+    link.phones[USB["address"]].broken = True
+    link.seen = {}
+    while_it_lets_go(link, lambda: (link.location.start_wander(40, -74, 100, 5), clock.run(link.location, 10)))
+    link.check()
+    assert state(link) == (None if is_silent else "lost")
+    assert "so the wander stopped" in said(link)[0] and said(link)[1:] == ([GAVE_UP] if is_silent else [])
+
+
+def test_a_first_attempt_that_failed_says_nothing_once_another_one_worked(link, monkeypatch):
+    """Someone pressed Connect just as the attempt of the start had failed."""
+    monkeypatch.setattr(link._closed, "wait", lambda seconds: True)
+    link.refuse, real = {USB["address"]}, link._tell
+
+    def tell(problem):
+        link.refuse = set()
+        link.connect()
+        real(problem)
+
+    monkeypatch.setattr(link, "_tell", tell)
+    link.seen = {"mine": [USB]}
+    link._watch()
+    assert state(link) == "connected" and said(link) == []
 
 
 def test_a_silent_phone_that_answers_a_command_counts_as_connected_again(link, clock):
@@ -317,9 +389,9 @@ def test_a_command_that_is_missed_while_nothing_is_held_shows_at_once(link):
     link.phones[USB["address"]].broken = True
     with pytest.raises(PhoneError):
         link.location.set_location(40, -74)
-    assert state(link) == "connecting" and said(link) == []
+    assert state(link) == "connecting" and said(link) == [STOPPED_ANSWERING]
     link.check()
-    assert state(link) == "connected" and link.tries == 2
+    assert state(link) == "connected" and link.tries == 2 and said(link) == []
 
 
 def test_a_reset_that_got_no_answer_is_finished_by_connecting_again(link):
@@ -693,12 +765,30 @@ def test_closing_while_a_phone_is_being_connected_does_not_trip(link, monkeypatc
     real = getattr(thing, name)
 
     def then_close(*args):
-        real(*args)
+        found = real(*args)
         link.close()
+        return found
 
     monkeypatch.setattr(thing, name, then_close)
     link.connect(udid="mine")
     assert link.location._simulator is None and link.phones[USB["address"]].sent == []
+
+
+def test_a_phone_that_is_there_only_after_closing_is_not_shown_as_connected(link, monkeypatch):
+    """Closing lands between the last look at that and the moment the iPhone takes its place back."""
+    monkeypatch.setattr(tunnel_service, "close_prompt", lambda: None)
+    link.connect(udid="mine")
+    link.location.set_location(40, -74)
+    seen, real = [], link.location.attach
+
+    def attach(*about):
+        link.close()
+        real(*about)
+        seen.append(link.info()["connected"])
+
+    monkeypatch.setattr(link.location, "attach", attach)
+    seen.append(link.connect(udid="mine")["connected"])
+    assert seen == [False, False] and state(link) is None
 
 
 def test_a_refused_password_is_reported(link, monkeypatch):

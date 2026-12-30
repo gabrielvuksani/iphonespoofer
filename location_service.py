@@ -12,6 +12,7 @@ from itertools import accumulate, count
 import geo
 import outside
 from errors import ConnectionEnded, LookupFailed, NoPhone, OtherPhone, OutOfDate, PhoneError, Problem, Superseded
+from link import Link
 
 # (distance in km, typical wait in seconds) after a jump
 COOLDOWN_TABLE = [
@@ -31,7 +32,7 @@ JOYSTICK_STEP = 0.2
 HELD_FOR = 1.5          # seconds that steering goes on after the page last said the key is held
 HOLD_STEP = 1.5
 ANSWER_TIME = 5         # seconds the phone gets to answer
-MISSES_ALLOWED = 3      # unanswered places in a row before a movement stops
+MISSES_ALLOWED = 3      # unanswered in a row before a movement stops
 HOLD_MISSES_ALLOWED = 10
 AWAY_ALLOWED = 600      # seconds. A phone that was away for less gets its place back
 ROAD_WITHIN = 2000      # metres from a point to its nearest road, or the phone would land far from the click
@@ -225,17 +226,18 @@ class LocationService:
         self._route = None
         self._simulator = None
         self._bridge = None
-        self.silent = False         # the phone in use stopped answering, so this connection is of no more use
+        self._misses = 0            # how often in a row the phone in use did not answer, whatever it was asked
         self._phone = None          # the phone in use, or the last one
         self._known = {}            # every phone since the app was opened
         self._undo = None
         self._notices = ()          # what the person has not closed yet
         self._notice_lock = threading.Lock()
         self._notice_ids = count(int(time.time() * 1000))  # never one that an earlier run of the app used
+        self.link = Link(self._notice_ids)
 
     # ── The phone in use ───────────────────────────────────
 
-    def attach(self, simulator, bridge, phone):
+    def attach(self, simulator, bridge, phone, about=None):
         """Use this connection. A phone gets its own place back after a short absence. A new one is left alone.
         Only once that is done is it there for commands. So when it fails, nothing was waiting for it."""
         with self._lock:
@@ -254,8 +256,8 @@ class LocationService:
                 self._put(place, simulator)
             with self._line:            # what came in while there was none is not for this one either
                 self._simulator, self._since = simulator, Order().arrived
+            self.link.connected(about or {"udid": phone})
             self._hold()
-            self._drop_notices(lambda n: n["until_connected"])
             if away:
                 self.report("Your iPhone was away for a while, so it is back at its real location.", "warning")
 
@@ -282,7 +284,7 @@ class LocationService:
             if self._simulator:
                 self._since = Order().arrived
                 self._asked = [move for move in self._asked if move.kind == "reset" or move.error]
-            self._simulator, self._bridge, self.silent = None, None, False
+            self._simulator, self._bridge, self._misses = None, None, 0
 
     # ── Talking to the phone (only with the lock) ──────────
     # Over the connection in use, or over a new one that is not there for commands yet.
@@ -296,11 +298,10 @@ class LocationService:
             self._bridge.run(call(*args), timeout=ANSWER_TIME)
         except Exception as e:
             print(f"[!] The iPhone did not take that: {e!r}")
+            self._misses += 1
             raise PhoneError() from e
-        self._phone.heard = self._clock.now()
-        if self.silent:
-            self.silent = False
-            self._drop_notices(lambda n: n["until_connected"])
+        self._phone.heard, self._misses = self._clock.now(), 0
+        self.link.answered()
 
     def _put(self, place, new=None):
         self._phone.is_real = False  # also when no answer comes, because it may still have arrived
@@ -451,7 +452,9 @@ class LocationService:
                 yield ended
             except PhoneError as e:
                 move.error = str(e)
-                self.silent = not self._can_hold()  # otherwise holding it shows whether it answers
+                # As long as the phone is held, that shows whether it answers. How often it may not stays the same.
+                if not self._can_hold() or self._misses >= HOLD_MISSES_ALLOWED:
+                    self.link.stopped_answering()
                 if ended:
                     raise PhoneError(f"{e} The {ended} has stopped.") from e
                 raise
@@ -481,7 +484,7 @@ class LocationService:
         Steering looks before each of them, also one that is sent again, whether the key is still held.
         While it is paused the phone is held where it is, so its answers go on showing that it is there.
         """
-        due, misses = self._clock.now(), 0
+        due = self._clock.now()
         for place, next_pause in steps:
             taken = False
             while not taken:
@@ -506,17 +509,12 @@ class LocationService:
                         else:
                             self._put(place)
                             taken = True
-                        misses = 0
                     except PhoneError:
-                        misses += 1
-                        if misses >= (HOLD_MISSES_ALLOWED if holding else MISSES_ALLOWED):
+                        if self._misses >= (HOLD_MISSES_ALLOWED if holding else MISSES_ALLOWED):
                             self._end()
-                            self.silent = True
-                            if move.kind == "hold":
-                                self.report("The iPhone stopped answering. The app is connecting to it again.", until_connected=True)
-                            else:
+                            if move.kind != "hold":
                                 self.report(f"The iPhone stopped answering, so the {move.kind} stopped.")
-                            return
+                            return self.link.stopped_answering()
             pause = next_pause
         with self._lock:
             if self._move is move:
@@ -705,25 +703,21 @@ class LocationService:
 
     # ── What the screen shows ──────────────────────────────
 
-    def report(self, text, type="error", until_connected=False):
+    def report(self, text, type="error"):
         """Tell the person about something that happened while they were not pressing anything. It stays until they close it.
-        What keeps the phone from connecting is one problem at a time, so the newest takes the place of the last."""
-        if until_connected:
-            self._drop_notices(lambda n: n["until_connected"] and n["text"] != text)
+        What the state of the connection says is no part of this, because that goes when the state does."""
         with self._notice_lock:
             if text not in [n["text"] for n in self._notices]:
-                notice = {"id": next(self._notice_ids), "text": text, "type": type, "until_connected": until_connected}
-                self._notices = (*self._notices, notice)
-
-    def _drop_notices(self, are_over):
-        with self._notice_lock:
-            self._notices = tuple(n for n in self._notices if not are_over(n))
+                self._notices = (*self._notices, {"id": next(self._notice_ids), "text": text, "type": type})
 
     def close_notice(self, notice_id):
-        self._drop_notices(lambda n: n["id"] == notice_id)
+        with self._notice_lock:
+            self._notices = tuple(n for n in self._notices if n["id"] != notice_id)
+        self.link.close_message(notice_id)
 
-    def status(self):
-        """Never waits for the lock, so the page keeps answering while the phone is slow."""
+    def status(self, link=None):
+        """Never waits for the lock, so the page keeps answering while the phone is slow. Whoever shows more of the
+        connection gives its state along, so both are from the same moment."""
         asked = self._lookup()
         move, route, phone, now = self._moving(), self._route, self._phone, self._clock.now()
         began, ends = phone.cooldown if phone else (0, 0)
@@ -741,5 +735,5 @@ class LocationService:
                 "remaining_seconds": max(0, round(ends - now)),
                 "total_seconds": round(ends - began),
             },
-            "notices": list(self._notices),
+            "notices": [*self._notices, *(link or self.link.now).notices],
         }

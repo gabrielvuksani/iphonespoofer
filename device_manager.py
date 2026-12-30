@@ -160,7 +160,8 @@ class DeviceManager:
         await self.simulator.connect()
 
     def connect(self, prefer_wifi=False, udid=None, retries=10):
-        """Connect to a phone, leaving any current one first. Unless told otherwise, stay with the same phone."""
+        """Connect to a phone, leaving any current one first. Unless told otherwise, stay with the same phone.
+        Gives back the way to it and what is known about it, because close() can let go of both at any moment."""
         self.disconnect()
         if udid:
             self.wanted = udid
@@ -171,9 +172,11 @@ class DeviceManager:
             print(f"[!] Could not connect: {e!r}")
             self.disconnect()
             raise PhoneError("The iPhone was found but did not connect. Unlock it, check that Developer Mode is on, and press Connect.") from e
+        simulator, about = self.simulator, self._about
         self.tunnel = tunnel
         self.wanted = tunnel["udid"]
         print(f"[+] Connected over {tunnel['type'] or 'an unknown connection'}")
+        return simulator, {"udid": tunnel["udid"], "connection_type": tunnel["type"], **about}
 
     def disconnect(self):
         self.tunnel = self.simulator = None
@@ -185,8 +188,3 @@ class DeviceManager:
                 except Exception:
                     pass  # it is already gone
         self._provider = self._rsd = None
-
-    def info(self):
-        """About the phone it is connected to."""
-        return {"udid": self.tunnel["udid"], "connection_type": self.tunnel["type"],
-                **{key: self._about.get(key) for key in ("name", "ios_version", "model")}}

@@ -995,10 +995,22 @@ def test_saved_json_is_plain(client):
     assert json.loads(Path(storage.places.path).read_text(encoding="utf-8"))[0]["name"] == "Caf\u00e9"
 
 
-def test_the_status_reads_the_connection_first(client, monkeypatch):
-    """So it never names a newer iPhone than the one whose place it shows."""
-    read = []
-    for thing, name in ((app.connection, "info"), (app.connection.location, "status")):
-        monkeypatch.setattr(thing, name, lambda name=name, real=getattr(thing, name): (read.append(name), real())[1])
-    client.get("/api/status")
-    assert read == ["info", "status"]
+def test_the_status_reads_the_connection_first_and_once(connected, monkeypatch):
+    """So it never names a newer iPhone than the one whose place it shows, and the badge and the message say the same."""
+    location, read = app.connection.location, []
+
+    def info(*link, real=app.connection.info):
+        read.append("info")
+        location.link.stopped_answering()       # just now
+        return real(*link)
+
+    def status(*link, real=location.status):
+        read.append("status")
+        return real(*link)
+
+    monkeypatch.setattr(app.connection, "info", info)
+    monkeypatch.setattr(location, "status", status)
+    before, after = connected.get("/api/status").get_json(), connected.get("/api/status").get_json()
+    assert read == ["info", "status"] * 2
+    assert before["phone"]["connected"] and before["notices"] == []
+    assert after["phone"]["connecting"] and len(after["notices"]) == 1
