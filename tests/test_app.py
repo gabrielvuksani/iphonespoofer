@@ -906,6 +906,7 @@ def test_a_search_that_did_not_work_is_not_an_empty_one(client, web, reply, says
 
 
 def test_a_service_is_not_asked_too_often(client, web):
+    began = time.monotonic()
     side_by_side = [threading.Thread(target=outside.photon.ask) for _ in range(4)]
     for each in side_by_side:
         each.start()
@@ -914,7 +915,8 @@ def test_a_service_is_not_asked_too_often(client, web):
     for _ in range(3):
         client.get("/api/search?q=paris")
     times = [at for _, _, _, at in web.asked]
-    assert len(times) == 7 and all(b - a > 0.06 for a, b in zip(times, times[1:])), "a busy computer notes some a little late"
+    # A busy computer may note one late, but never before its turn.
+    assert len(times) == 7 and all(at - began > n * 0.1 - 0.001 for n, at in enumerate(times))
 
 
 def test_the_services_get_the_time_their_rules_ask_for():
