@@ -447,10 +447,12 @@ def test_a_schedule_whose_connection_ends_first_says_so(connected, in_use, monke
     assert notices(connected)[0].startswith('The schedule "Work" did not run. The connection to the iPhone was not the same any more')
 
 
+@pytest.mark.parametrize("made_for", [None, "mine", "yours"])
 @pytest.mark.parametrize("connecting", [False, True])
-def test_a_schedule_without_an_iphone_says_how_it_was(connected, connecting):
-    """The message stays until someone closes it. By then the app can be connecting, or be connected."""
-    connected.post("/api/schedules", json={**AT_8, "phone": None})
+def test_a_schedule_without_an_iphone_says_how_it_was(connected, connecting, made_for):
+    """The message stays until someone closes it. By then the app can be connecting, or be connected. And with none there,
+    no other one was in use, whichever was there last."""
+    connected.post("/api/schedules", json={**AT_8, "phone": made_for})
     location = app.connection.location
     location.link.looked(False, False)
     location.detach()

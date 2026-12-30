@@ -393,14 +393,16 @@ class LocationService:
             if is_late and (kind not in BUTTONS or self._is_late(move.order, "place")):
                 self._note_turn(move)
                 raise Superseded()
-            self._check_phone(phone)
+            nobody = self._phone is None or not self._connection and kind != "reset"
+            if not nobody or connection is not None:    # with nobody there, no other phone was in the way of a schedule
+                self._check_phone(phone)
             if kind != "reset":
                 self._check_connection(connection)
             if is_late:
                 self._note_turn(move)
                 raise OutOfDate(f"{BUTTONS[kind]} was skipped, because something newer came first. "
                                 f"Press {BUTTONS[kind]} again if needed.")
-            if self._phone is None or not self._connection and kind != "reset":
+            if nobody:
                 raise StillConnecting() if self.link.now.connecting else NoPhone()
             move.connection = self._connection
             place = next((n for n, other in enumerate(self._asked) if other.order.is_after(move.order)), len(self._asked))
