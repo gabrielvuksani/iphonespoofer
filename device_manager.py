@@ -14,7 +14,7 @@ from pymobiledevice3.services.dvt.instruments.dvt_provider import DvtProvider
 from pymobiledevice3.services.dvt.instruments.location_simulation import LocationSimulation
 
 import tunnel_service
-from errors import NoPhone, PhoneError
+from errors import NoPhone, PhoneError, TunnelError
 
 FAILED_LOOKS_ALLOWED = 2    # in a row, before a silent tunnel counts as gone
 NO_LIST = (http_requests.RequestException, ValueError, KeyError, TypeError, AttributeError)     # no answer, or one from another program
@@ -134,9 +134,14 @@ class DeviceManager:
         )
 
     def get_all_devices(self):
-        """Each phone once, with the ways it can be reached as far as they are known."""
+        """Each phone once, with the ways it can be reached as far as they are known. Only for the menu: what the app does
+        depends on its own looks."""
+        try:
+            tunnels = self._list_tunnels()
+        except NO_LIST as e:
+            raise TunnelError("The app could not look for iPhones. Try again in a moment, or press Connect if none is connected.") from e
         devices = {}
-        for t in self.look() or []:
+        for t in tunnels:
             devices.setdefault(t["udid"], set()).add(t["type"])
         return [{"udid": udid, "connection_types": sorted(types - {None})} for udid, types in devices.items()]
 

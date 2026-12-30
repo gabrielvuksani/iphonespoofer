@@ -270,6 +270,7 @@ HAPPENS = {
     "picks it again": lambda w: w.connect("mine"),
     "picks another": lambda w: w.connect("yours"),
     "closes the message": lambda w: w.close_message(),
+    "opens the menu": lambda w: w.page.get("/api/devices"),
     **{f"{seconds} s": lambda w, seconds=seconds: w.wait(seconds) for seconds in (1, 4, 8, 20)},
     **{name: lambda w, act=act: w.command(act) for name, act in COMMANDS.items()},
 }
@@ -314,6 +315,7 @@ NAMED = {
     "a route stops, and the list cannot be read any more": ["Start", "goes silent", "until it is silent", "no list", "Warp", "8 s", "8 s", "a list", "4 s"],
     "a command is missed while nothing is held": ["goes silent", "Warp", "unplugged", "4 s"],
     "the message is closed": [*SILENT, "no list", "closes the message", "Warp", "4 s", "8 s", "closes the message", "a list", "4 s"],
+    "the menu is opened while the list cannot be read": [*SILENT, "no list", "opens the menu", "opens the menu", "4 s", "a list", "4 s"],
     "a Warp every four seconds": ["Warp home", "goes silent", *["Warp", "4 s"] * 8],
 }
 

@@ -65,6 +65,6 @@ class StorageError(Problem):
 
 
 class TunnelError(Problem):
-    """The admin connection to the phone did not start."""
+    """The admin connection to the phone did not start, or does not answer."""
 
     status = 503

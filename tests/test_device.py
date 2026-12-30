@@ -844,9 +844,11 @@ def test_the_tunnel_of_another_program_counts_as_none(monkeypatch, answer):
     c = Connection()
     for _ in range(4):
         c.check()
-    assert c.devices.look() == [] and c.devices.get_all_devices() == []
+    assert c.devices.look() == []
     with pytest.raises(NoPhone, match="No iPhone found"):
         c.connect(retries=1)
+    with pytest.raises(TunnelError, match="could not look for iPhones"):    # nobody knows that there are none
+        c.devices.get_all_devices()
 
 
 UNKNOWN = {"type": None, "address": "fd00::4", "port": 4}
@@ -863,6 +865,34 @@ def test_an_unknown_connection_comes_between_the_two(link, tunnels, wifi, expect
     link.seen = {"mine": tunnels}
     assert link.connect(udid="mine", wifi=wifi)["connection_type"] == expected["type"]
     assert list(link.phones) == [expected["address"]]
+
+
+def test_looking_at_the_menu_ends_no_connection(link):
+    """It is no look of the app, however often someone opens it while the list cannot be read."""
+    link.connect(udid="mine")
+    link.location.start_route(ROUTE, 5, track=True)
+    seen, link.seen = link.seen, None
+    for _ in range(4):
+        with pytest.raises(TunnelError):
+            link.devices.get_all_devices()
+    link.check()
+    link.check()
+    assert link.info()["connected"] and link.location.status()["moving"] == "route"
+    link.seen = seen
+    assert len(link.devices.get_all_devices()) == 2
+
+
+def test_the_menu_that_can_be_read_does_not_hide_that_the_app_cannot(link):
+    """Nor the other way round: only its own looks in a row count."""
+    link.connect(udid="mine")
+    seen, link.seen = link.seen, None
+    link.check()
+    link.check()
+    link.seen = seen
+    link.devices.get_all_devices()
+    link.seen = None
+    link.check()
+    assert not link.info()["connected"]
 
 
 def test_the_menu_lists_a_phone_whose_connection_is_unknown(link):

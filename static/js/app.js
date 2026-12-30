@@ -19,7 +19,7 @@ let coordFormat = localStorage.getItem("coord_fmt") || "dd";
 let lightTheme = localStorage.getItem("theme") === "light";
 let searchTimer = null;
 let searchTurn = 0;             // only the newest search may show what it found
-let menuTurn = 0;               // and the menu of iPhones only opens while someone waits for it
+let menuPress = null;           // the press that waits for the list of iPhones. Only as long as it does, the menu opens
 
 const NEW_YORK = [40.7128, -74.006];
 
@@ -356,10 +356,11 @@ function shortId(udid) { return "\u2026" + udid.slice(-8); }
 async function toggleDeviceMenu() {
     const menu = $("device-dropdown"), badge = $("device-badge");
     if (!menu.classList.contains("hidden")) return closeDeviceMenu();
-    const turn = ++menuTurn;
-    let phones;
-    try { phones = await get("/api/devices"); } catch (e) { return toast(e.message, "error"); }
-    if (turn !== menuTurn) return;
+    const mine = menuPress = {};
+    let phones = [], failed = null;
+    try { phones = await get("/api/devices"); } catch (e) { failed = e.message; }
+    if (menuPress !== mine) return;
+    menuPress = null;
     menu.replaceChildren(...phones.map(phone => {
         const option = element("button", "device-option");
         option.append(element("span", "mono", "iPhone " + shortId(phone.udid)),
@@ -376,14 +377,14 @@ async function toggleDeviceMenu() {
         });
         return option;
     }));
-    if (!phones.length) menu.append(element("div", "empty-state", "No devices found"));
+    if (!phones.length) menu.append(element("div", "empty-state", failed || "No devices found"));
     menu.classList.remove("hidden");
     badge.setAttribute("aria-expanded", "true");
     menu.querySelector("button")?.focus();
 }
 
 function closeDeviceMenu() {
-    menuTurn++;
+    menuPress = null;
     show("device-dropdown", false);
     $("device-badge").setAttribute("aria-expanded", "false");
 }
@@ -1199,7 +1200,7 @@ function goToRow(row, key) {
 }
 
 function closeWhatIsOpen() {
-    if (!$("device-dropdown").classList.contains("hidden")) { closeDeviceMenu(); $("device-badge").focus(); }
+    if (menuPress || !$("device-dropdown").classList.contains("hidden")) { closeDeviceMenu(); $("device-badge").focus(); }
     else if ($("search-results").classList.contains("visible") || document.activeElement === $("search-input")) endSearch();
     else document.querySelectorAll(".inline-form:not(.hidden)").forEach(form => form.close());
 }
