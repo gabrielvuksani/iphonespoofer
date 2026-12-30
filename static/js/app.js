@@ -805,8 +805,10 @@ async function search(enter) {
         });
         return item;
     }));
-    if (!results.length && enter) box.append(element("div", "empty-state", failed || "No places found"));
+    const text = !results.length && enter ? textInList() : null;
+    if (text) box.append(text);
     showResults();
+    if (text) text.textContent = failed || "No places found";
 }
 
 // ── Lists of saved things ────────────────────────────────────
