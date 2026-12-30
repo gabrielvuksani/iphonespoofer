@@ -755,7 +755,7 @@ function setUpSearch() {
         if (input.value.trim().length < 2) return;
         searchTimer = setTimeout(() => search(false), 250);
     });
-    input.addEventListener("focus", () => { letGo(); showResults(); }); // nothing steers from here on
+    input.addEventListener("focus", showResults);
     closeWhenLeft(input.parentElement, endSearch);
     box.addEventListener("focusin", stopSearching); // or the row someone is on would be replaced
     input.addEventListener("keydown", e => {
@@ -1205,9 +1205,13 @@ function setUpSteering() {
     onClick("btn-joy-stop", () => { letGo(); return command("/api/joystick/stop"); });
     document.addEventListener("keydown", countKey, true);
     document.addEventListener("keyup", e => { if (heldKeys.delete(e.key.toLowerCase())) steer(); });
+    document.addEventListener("focusin", e => { if (fieldAt(e.target)) letGo(); }); // from here on the keys are for that
     window.addEventListener("blur", letGo);
     setInterval(sayStillHeld, STILL_HELD_EVERY);
 }
+
+/** The field where someone types or chooses, if this is one. Keys are for that, and nothing steers there. */
+function fieldAt(el) { return el.closest("input:not([type=checkbox]), select, textarea"); }
 
 /** The one place that says which key counts, in front of all others that listen: one that was down when everything was let go
     does nothing until it is pressed anew, wherever the focus is by then. Only Tab goes on, or it would end at the search box.
@@ -1309,7 +1313,7 @@ function onKeyDown(e) {
     }
     if (key === "escape") return closeWhatIsOpen();
     if (e.metaKey || e.ctrlKey || e.altKey) return;
-    const typing = e.target.closest("input:not([type=checkbox]), select, textarea"), list = openList();
+    const typing = fieldAt(e.target), list = openList();
     if (KEYS[key] && list && !typing) {
         goToRow(list, e.target, key);
         return e.preventDefault();
