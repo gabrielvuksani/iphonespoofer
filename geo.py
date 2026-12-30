@@ -10,6 +10,8 @@ METRES_PER_DEGREE = 111320
 def check_place(lat, lon):
     """The one check for every place that comes in, from the page, a file or an import."""
     try:
+        if isinstance(lat, bool) or isinstance(lon, bool):  # Python counts them as 0 and 1
+            raise ValueError
         lat, lon = float(lat), float(lon)
     except (TypeError, ValueError, OverflowError):
         raise Problem("A place needs a latitude and a longitude.") from None

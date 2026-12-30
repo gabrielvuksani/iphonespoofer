@@ -1,5 +1,6 @@
 """The local server the page talks to."""
 
+import re
 import signal
 import socket
 import sys
@@ -435,8 +436,10 @@ def api_schedules_delete(schedule_id):
 
 def _is_damaged(s):
     """Whether a row says something that no version of the app wrote. Such a row is never run, because it could mean anything.
-    Older versions wrote no phone."""
+    Only the public version wrote no phone. Its rows are for any iPhone, and have the time in milliseconds as their id."""
     try:
+        if "phone" not in s and not re.fullmatch(r"\d{13}", s["id"], re.ASCII):
+            return True
         geo.check_place(s["lat"], s["lon"])
         good_time = datetime.strptime(s["time"], "%H:%M").strftime("%H:%M") == s["time"]
         good_days = isinstance(s["days"], list) and all(day in DAYS for day in s["days"])

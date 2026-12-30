@@ -80,7 +80,7 @@ def test_clearing_deletes_the_file():
 
 def test_numbers_that_are_not_numbers_do_not_break_the_list():
     Path(storage.places.path).write_text('[{"name": "Odd", "lat": NaN, "lon": Infinity}]', encoding="utf-8")
-    assert storage.places.read() == [{"name": "Odd", "lat": None, "lon": None}]
+    assert storage.places.read() == [{"name": "Odd", "lat": False, "lon": False}], "null would mean something, such as any iPhone"
 
 
 @pytest.mark.skipif(IS_WINDOWS, reason="Windows has no such rights")

@@ -4,6 +4,7 @@ import re
 import threading
 import time
 import types
+import uuid
 from datetime import datetime
 from pathlib import Path
 
@@ -197,7 +198,7 @@ def test_a_damaged_file_is_reported_and_kept(client):
 
 # ── What comes in is checked ───────────────────────────────────
 
-BAD = [(91, 0), (0, 181), ("nan", 0), (0, "inf"), (None, 0), ("x", 0)]
+BAD = [(91, 0), (0, 181), ("nan", 0), (0, "inf"), (None, 0), ("x", 0), (True, 0), (0, False)]
 
 
 @pytest.mark.parametrize("lat, lon", BAD)
@@ -388,13 +389,23 @@ def test_a_phone_switched_at_the_last_moment_is_not_moved(connected, in_use, mon
 @pytest.mark.parametrize("made", ["for any iPhone", "by an older version"])
 def test_a_schedule_without_a_phone_follows_the_one_in_use(connected, in_use, made):
     if made == "by an older version":
-        storage.schedules.save({"id": "1", **AT_8})
+        storage.schedules.save({"id": "1760000000000", **AT_8})
     else:
         connected.post("/api/schedules", json={**AT_8, "phone": None})
     yours = Phone()
     in_use("yours", yours)
-    run_schedules(MONDAY_8)
+    watch = app.ScheduleWatch()
+    watch.check(at(8, 0))
     assert yours.sent[0] == (10, 20) and notices(connected) == []
+
+
+@pytest.mark.parametrize("made", [uuid.uuid4().hex, "1", 1760000000000, None], ids=["by this version", "short", "a number", "none"])
+def test_a_schedule_that_lost_its_phone_moves_none(connected, phone, made):
+    """Only the public version wrote rows without one. In any other it is damage, and could have been for another iPhone."""
+    storage.schedules.save({"id": made, **AT_8})
+    assert connected.get("/api/schedules").json[0]["damaged"]
+    app.ScheduleWatch().check(at(8, 0))
+    assert phone.sent == [] and "is damaged, so it does not run" in notices(connected)[0]
 
 
 def test_two_schedules_that_do_not_run_are_both_told(connected, in_use):
@@ -496,7 +507,7 @@ def test_schedules_that_cannot_be_read_from_the_start(watch, connected, phone):
 
 DAMAGE = {
     "days": [1, "monday", None, ["mon", 5], ["someday"], {"mon": 1}], "time": [None, 800, "8:00", "25:00", ""],
-    "lat": [None, "north", 91], "lon": [[], 181], "phone": [7, ["mine"], {}], "name": [None, 5], "enabled": ["no", 0],
+    "lat": [None, "north", 91, False], "lon": [[], 181, True], "phone": [7, ["mine"], {}, float("nan")], "name": [None, 5], "enabled": ["no", 0],
 }
 
 
@@ -528,7 +539,7 @@ def test_any_row_in_the_schedules_can_be_deleted(client, row):
 def test_a_schedule_that_was_repaired_runs_and_is_named_again_when_it_breaks_again(connected, phone):
     watch = app.ScheduleWatch()
     for minute, days in ((57, 1), (58, ["mon"]), (59, 1)):
-        storage.schedules.save({"id": "1", **AT_8, "days": days})
+        storage.schedules.save({"id": "1", **AT_8, "phone": "mine", "days": days})
         watch.check(at(7, minute))
         for said in connected.get("/api/status").json["notices"]:
             assert days == 1
@@ -540,7 +551,7 @@ def test_a_schedule_that_was_repaired_runs_and_is_named_again_when_it_breaks_aga
 
 def test_a_schedule_from_an_older_version_is_not_damaged(connected):
     storage.schedules.save({"id": "1767000000000", "name": "Old", "lat": 1.0, "lon": 2, "time": "08:00", "days": list(app.DAYS), "enabled": True})
-    storage.schedules.save({"id": "2", **AT_8})
+    storage.schedules.save({"id": "1767000000001", **AT_8})
     assert [s["damaged"] for s in connected.get("/api/schedules").json] == [False, False]
 
 

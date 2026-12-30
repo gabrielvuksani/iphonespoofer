@@ -57,7 +57,7 @@ class SavedList:
     def read(self):
         try:
             with open(self.path, encoding="utf-8") as f:
-                items = json.load(f, parse_constant=lambda _: None)
+                items = json.load(f, parse_constant=lambda _: False)    # and not None, which says that there is none
             if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
                 raise ValueError("not a list of saved things")
         except FileNotFoundError:
