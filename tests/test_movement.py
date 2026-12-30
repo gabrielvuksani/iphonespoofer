@@ -1063,7 +1063,7 @@ class SwitchFirst:
         return self.real.__exit__(*about)
 
 
-@pytest.mark.parametrize("command", COMMANDS)
+@pytest.mark.parametrize("command", [name for name in COMMANDS if name not in ("pause", "resume")])     # those never wait
 def test_a_phone_switched_while_a_command_waits_is_not_moved(service, bridge, clock, command):
     """The page showed one phone, and by the time it is this command's turn another one is connected. A Reset is kept for its own."""
     service.set_location(*HOME)
@@ -1073,24 +1073,140 @@ def test_a_phone_switched_while_a_command_waits_is_not_moved(service, bridge, cl
     def switch():
         service.attach(yours, bridge, "yours")
         service.start_route(FAR, 5, phone="yours")
-        if command == "resume":
-            service.pause_route(True, phone="yours")
 
     service._lock = SwitchFirst(service, switch)
     with pytest.raises(NoPhone if command == "reset" else OtherPhone):
         COMMANDS[command](service, "mine")
     state = service.status()
-    assert state["moving"] == "route" and state["route"]["paused"] == (command == "resume")
+    assert state["moving"] == "route" and not state["route"]["paused"]
     clock.run(service, 3)
     assert yours.cleared == 0 and all(near(p, PARIS, 50) for p in yours.sent)
 
 
+class SlowPhone(Phone):
+    """It answers only when it is told to."""
+
+    def __init__(self):
+        super().__init__()
+        self.asked, self.answer = threading.Event(), threading.Event()
+        self.answer.set()
+
+    async def set(self, lat, lon):
+        import asyncio
+
+        self.asked.set()
+        await asyncio.get_running_loop().run_in_executor(None, self.answer.wait, 10)
+        await super().set(lat, lon)
+
+    def is_busy_with(self, act):
+        """From here on it does not answer. Gives back the thread that waits for that."""
+        self.answer.clear()
+        self.asked.clear()
+        thread = threading.Thread(target=act)
+        thread.start()
+        assert self.asked.wait(5)
+        return thread
+
+
+def quickly(act):
+    """Without waiting for the phone, which would take until somebody lets it answer."""
+    began = time.monotonic()
+    act()
+    assert time.monotonic() - began < 0.2
+
+
 @pytest.mark.parametrize("kind", STARTS)
-def test_a_stop_that_waits_for_the_phone_leaves_what_began_meanwhile_alone(service, kind):
+def test_a_stop_does_not_wait_for_the_phone(service, bridge, clock, kind):
+    """What was moving it sees that it was stopped, sends nothing more, and holds the place it has by then."""
+    service.attach(slow := SlowPhone(), bridge, "mine")
     service.set_location(*HOME)
     STARTS[kind](service)
-    service._lock = SwitchFirst(service, lambda: STARTS[kind](service))
-    service.stop(kind)
+    clock.settle(service)
+    step = slow.is_busy_with(lambda: setattr(clock, "time", clock.time + 5))
+    quickly(lambda: service.stop(kind))
+    assert moving_now(service) is None
+    slow.answer.set()
+    step.join(5)
+    clock.run(service, 0.1)
+    here = service.get_current()
+    clock.run(service, 20)
+    assert service.get_current() == here and service._move.kind == "hold"
+    assert len(slow.sent) > 5 and all(near(p, tuple(here.values())) for p in slow.sent[-5:])
+    assert not (service.status()["route"] or {}).get("completed")
+
+
+@pytest.mark.parametrize("kind", STARTS)
+def test_a_stop_reaches_what_is_only_just_beginning(service, bridge, clock, kind):
+    """Its first place is on its way to the phone, or a Warp before it is."""
+    service.attach(slow := SlowPhone(), bridge, "mine")
+    service.set_location(*HOME)
+    clock.settle(service)
+    warp = slow.is_busy_with(lambda: service.set_location(*PARIS))
+    said = []
+
+    def start():
+        try:
+            STARTS[kind](service)
+        except Superseded:
+            said.append("skipped")
+
+    starting = threading.Thread(target=start)
+    starting.start()
+    while not waits(service, kind):
+        time.sleep(0.001)
+    quickly(lambda: service.stop(kind))
+    slow.answer.set()
+    for thread in (warp, starting):
+        thread.join(5)
+    clock.run(service, 5)
+    assert said == ["skipped"] and moving_now(service) is None and near(slow.sent[-1], PARIS)
+
+
+def test_a_route_stopped_at_its_last_step_was_not_completed(service, bridge, clock):
+    service.attach(slow := SlowPhone(), bridge, "mine")
+    service.start_route([{"lat": 40.0, "lng": -74.0}, {"lat": 40.00001, "lng": -74.0}], 5, track=True)
+    clock.settle(service)
+    step = slow.is_busy_with(lambda: setattr(clock, "time", clock.time + 5))
+    service.stop("route")
+    slow.answer.set()
+    step.join(5)
+    clock.run(service, 5)
+    assert not service.status()["route"]["completed"] and service._move.kind == "hold"
+
+
+def test_pause_and_resume_do_not_wait_for_the_phone(service, bridge, clock):
+    """Also when the route has only just begun."""
+    service.attach(slow := SlowPhone(), bridge, "mine")
+    service.set_location(*HOME)
+    clock.settle(service)
+    starting = slow.is_busy_with(lambda: service.start_route(STREET, 5, track=True))
+    quickly(lambda: service.pause_route(True))
+    slow.answer.set()
+    starting.join(5)
+    clock.run(service, 20)
+    state = service.status()["route"]
+    assert state["paused"] and state["left_km"] == state["distance_km"], "it is held where it begins"
+    step = slow.is_busy_with(lambda: setattr(clock, "time", clock.time + 5))
+    quickly(lambda: service.pause_route(False))
+    slow.answer.set()
+    step.join(5)
+    clock.run(service, 20)
+    assert not service.status()["route"]["paused"] and service.status()["route"]["left_km"] < state["left_km"]
+
+
+@pytest.mark.parametrize("kind", STARTS)
+def test_a_stop_leaves_what_begins_right_after_it_alone(service, kind):
+    """It begins before the one that was stopped has seen that."""
+    service.set_location(*HOME)
+    STARTS[kind](service)
+    with service._lock:
+        service.stop(kind)
+        starting = threading.Thread(target=lambda: STARTS[kind](service))
+        starting.start()
+        while not waits(service, kind):
+            time.sleep(0.001)
+    starting.join(5)
+    time.sleep(0.02)
     assert moving_now(service) == kind
     service.stop(kind)
     assert moving_now(service) is None
@@ -1118,17 +1234,17 @@ def test_a_stop_for_another_phone_ends_nothing(service, bridge, monkeypatch, kin
 
 
 @pytest.mark.parametrize("kind", STARTS)
-def test_a_phone_switched_while_a_stop_waits_goes_on(service, bridge, kind):
+def test_a_phone_switched_right_after_a_stop_goes_on(service, bridge, kind):
     service.set_location(*HOME)
     STARTS[kind](service)
-
-    def switch():
-        service.attach(Phone(), bridge, "yours")
-        service.set_location(*HOME)
-        STARTS[kind](service)
-
-    service._lock = SwitchFirst(service, switch)
-    service.stop(kind, phone="mine")
+    with service._lock:
+        service.stop(kind, phone="mine")
+        switching = threading.Thread(target=lambda: service.attach(Phone(), bridge, "yours"))
+        switching.start()
+    switching.join(5)
+    service.set_location(*HOME)
+    STARTS[kind](service)
+    time.sleep(0.02)
     assert service.status()["target"] == "yours" and moving_now(service) == kind
 
 

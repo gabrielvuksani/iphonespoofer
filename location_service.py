@@ -488,7 +488,8 @@ class LocationService:
         threading.Thread(target=self._run, args=(move, steps, pause), daemon=True).start()
 
     def _run(self, move, steps, pause):
-        """Send one place after another until the steps run out or something ends this movement.
+        """Send one place after another until the steps run out or something ends this movement. A Stop only says so and waits
+        for nothing, so it is this that ends then.
 
         Commands go before the next step. A lock is not fair, so a slow phone could keep them out for a long time.
         A place the phone did not take is sent again, so nothing is skipped and the last one counts too.
@@ -501,15 +502,15 @@ class LocationService:
             while not taken:
                 now = self._clock.now()
                 due = max(due + pause, now)
-                if self._clock.wait(move.stop, due - now):
-                    return
+                self._clock.wait(move.stop, due - now)
                 with self._lock:
-                    while self._since == math.inf or self._next():
+                    while self._move is move and (self._since == math.inf or self._next()):
                         self._lock.wait()
-                    if self._move is not move or move.stop.is_set():
+                    if self._move is not move:
                         return
                     if move.kind == "joystick" and self._clock.now() - move.seen > HELD_FOR:
                         move.went_quiet = True
+                    if move.went_quiet or move.stop.is_set():
                         self._end()
                         return self._hold()
                     holding = move.paused
@@ -529,14 +530,14 @@ class LocationService:
             pause = next_pause
         with self._lock:
             if self._move is move:
+                self._route.completed = not move.stop.is_set()  # only a route has a last step
                 self._end()
-                if move.kind == "route":
-                    self._route.completed = True
                 self._hold()
 
     def stop(self, kind, press=None, phone=None, order=None):
         """Stop every older route, wander or steering, whether it moves, waits or looks up its roads. Whatever was given
-        after this goes on, and so does everything of another kind. With a press named it ends only that one."""
+        after this goes on, and so does everything of another kind. With a press named it ends only that one.
+        This only says so, and never waits for the phone. What was moving it sends no further place and holds it."""
         order = order or Order()
         with self._line:
             self._check_phone(phone)
@@ -545,10 +546,6 @@ class LocationService:
             older = [move for move in same if press in (None, move.press) and order.is_after(move.order)]
             self._call_off(older)
             goes_on = all(move.error for move in older) and any(move.order.is_after(order) and not move.error for move in same)
-        with self._lock:
-            if self._move and self._move.stop.is_set():
-                self._end()
-                self._hold()
         if goes_on:
             raise Superseded()      # it ended nothing and there is a newer one, so nobody may say that it stopped
 
@@ -675,16 +672,16 @@ class LocationService:
         return move.route.describe()
 
     def pause_route(self, paused, phone=None, order=None):
+        """Like a Stop this only says so. It also counts for a route whose first place is still on its way to the phone."""
         order = order or Order()
-        with self._lock:
+        with self._line:
             self._check_phone(phone)
-            with self._line:
-                if self._is_late(order, "turn", "pause", ("route", None)):
-                    raise Superseded()
-                self._check_connection(order)
-                self._note(order, "pause")
-            move = self._moving()
-            if not move or move.kind != "route":
+            if self._is_late(order, "turn", "pause", ("route", None)):
+                raise Superseded()
+            self._check_connection(order)
+            self._note(order, "pause")
+            move = self._latest
+            if not move or move.kind != "route" or move.error or move.stop.is_set():
                 raise Problem("No route is running.")
             move.paused = paused
 
