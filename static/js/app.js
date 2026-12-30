@@ -663,12 +663,14 @@ function setUpSearch() {
     });
     input.addEventListener("focus", () => box.classList.toggle("visible", box.children.length > 0));
     closeWhenLeft(input.parentElement, endSearch);
+    box.addEventListener("focusin", stopSearching); // or the row someone is on would be replaced
     input.addEventListener("keydown", e => {
         const current = box.querySelector(".highlighted");
         if (e.key === "ArrowDown" || e.key === "ArrowUp") {
             box.classList.toggle("visible", box.children.length > 0);
             const next = e.key === "ArrowUp" ? current?.previousElementSibling : current ? current.nextElementSibling : box.querySelector(".search-item");
             highlight(next || current);
+            if (next || current) stopSearching();
         } else if (e.key === "Enter") current ? current.click() : search(true);
         else return;
         e.preventDefault();
@@ -1190,11 +1192,11 @@ function onKeyDown(e) {
     }
     if (key === "escape") return closeWhatIsOpen();
     if (e.metaKey || e.ctrlKey || e.altKey) return letGo(); // a Mac does not report letters released while Cmd is down
-    if (KEYS[key] && e.target.closest("#device-dropdown, #search-results")) {
-        if (!heldKeys.has(key)) goToRow(e.target, key); // one that was held when the list opened steers until it is let go
+    const typing = e.target.closest("input:not([type=checkbox]), select, textarea"), list = openList();
+    if (KEYS[key] && list && !typing) {
+        if (!heldKeys.has(key)) goToRow(list, e.target, key); // one that was held when the list opened steers until it is let go
         return e.preventDefault();
     }
-    const typing = e.target.closest("input:not([type=checkbox]), select, textarea");
     if (e.repeat || typing) {
         if (KEYS[key] && !typing) e.preventDefault();
         return;
@@ -1209,17 +1211,26 @@ function onKeyDown(e) {
     e.preventDefault();
 }
 
-/** In an open list the arrows choose a row. */
-function goToRow(row, key) {
-    const next = key === "arrowdown" ? row.nextElementSibling : key === "arrowup" ? row.previousElementSibling : null;
+/** The list that is on the screen or on its way, if any. As long as there is one no key steers, wherever the focus is. */
+function openList() {
+    const menu = $("device-dropdown"), results = $("search-results");
+    if (asking.iPhones || !menu.classList.contains("hidden")) return menu;
+    return searchTimer || asking.search || results.classList.contains("visible") ? results : null;
+}
+
+/** In an open list the arrows choose a row. From anywhere else Down goes to the first one, once it is there. */
+function goToRow(list, from, key) {
+    const row = list.contains(from) ? from : null, first = list.querySelector("button");
+    const next = key === "arrowdown" ? row ? row.nextElementSibling : first : key === "arrowup" ? row?.previousElementSibling : null;
     if (!next) return;
     highlight(null); // the one that was marked from the search box
     next.focus();
 }
 
 function closeWhatIsOpen() {
-    if (asking.iPhones || !$("device-dropdown").classList.contains("hidden")) { closeDeviceMenu(); $("device-badge").focus(); }
-    else if ($("search-results").classList.contains("visible") || document.activeElement === $("search-input")) endSearch();
+    const list = openList();
+    if (list === $("device-dropdown")) { closeDeviceMenu(); $("device-badge").focus(); }
+    else if (list || document.activeElement === $("search-input")) endSearch();
     else document.querySelectorAll(".inline-form:not(.hidden)").forEach(form => form.close());
 }
 
