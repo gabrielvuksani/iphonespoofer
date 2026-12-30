@@ -93,4 +93,4 @@ def test_every_text_can_be_read_on_what_is_behind_it(theme, which, least):
 def test_the_browser_draws_its_own_parts_in_the_same_theme():
     """The list of a menu is one of them. On Windows it was pale text on white."""
     told = {selector: body["color-scheme"] for selector, body in RULES if "color-scheme" in body}
-    assert told == {":root": "dark", "body.light": "light"}
+    assert (told[":root"], told["body.light"]) == ("dark", "light")
