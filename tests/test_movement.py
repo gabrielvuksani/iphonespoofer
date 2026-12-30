@@ -388,6 +388,80 @@ def test_a_reset_pressed_just_as_the_phone_goes_is_not_lost(service, monkeypatch
     assert back.cleared == 1 and service.get_current() is None
 
 
+def overtaken(service, monkeypatch, act):
+    """This got in line, and before its thread wakes up someone picks another iPhone. Gives back what lets it wake up."""
+    ready, go, said, real = threading.Event(), threading.Event(), [], service._turn
+
+    def late(move):
+        ready.set()
+        go.wait(5)
+        return real(move)
+
+    def ask():
+        try:
+            act()
+            said.append("done")
+        except Problem as e:
+            said.append(e)
+
+    with monkeypatch.context() as m:
+        m.setattr(service, "_turn", late)
+        waiting = threading.Thread(target=ask)
+        waiting.start()
+        assert ready.wait(5)
+
+    def wake():
+        go.set()
+        waiting.join(5)
+        return said[0]
+
+    return wake
+
+
+def test_a_reset_that_another_phone_overtakes_is_kept_for_its_own(service, phone, bridge, monkeypatch):
+    service.set_location(*HOME)
+    wake = overtaken(service, monkeypatch, lambda: service.clear_location(phone="mine"))
+    service.detach(on_purpose=True)
+    service.attach(yours := Phone(), bridge, "yours")
+    service.set_location(*ROME, phone="yours")
+    service.set_location(*PARIS, phone="yours")
+    answer = wake()
+    assert type(answer) is NoPhone and "as soon as you connect it" in str(answer)
+    state = service.status()
+    assert yours.cleared == phone.cleared == 0 and near(yours.sent[-1], PARIS) and state["undo"] == location_service.as_dict(ROME)
+    service.detach(on_purpose=True)
+    service.attach(back := Phone(), bridge, "mine")
+    assert back.sent == [] and back.cleared == 1 and service.status()["real"]
+
+
+@pytest.mark.parametrize("then_warp", [False, True])
+def test_a_reset_that_wakes_up_once_its_phone_is_back_is_done_unless_a_warp_came_after_it(service, bridge, clock, monkeypatch, then_warp):
+    service.set_location(*HOME)
+    wake = overtaken(service, monkeypatch, lambda: service.clear_location(phone="mine"))
+    service.attach(Phone(), bridge, "yours")
+    service.attach(back := Phone(), bridge, "mine")
+    if then_warp:
+        service.set_location(*PARIS, phone="mine")
+        assert type(wake()) is Superseded
+        service.attach(again := Phone(), bridge, "mine")
+        assert back.cleared == again.cleared == 0 and again.sent[0] == PARIS
+    else:
+        assert wake() == "done" and back.cleared == 1
+        count = len(back.sent)
+        clock.run(service, 10)
+        assert len(back.sent) == count
+
+
+def test_a_reset_for_a_phone_that_is_not_in_use_is_refused(service, bridge):
+    """It never got in line, so nothing is kept."""
+    service.set_location(*HOME)
+    service.attach(Phone(), bridge, "yours")
+    with pytest.raises(OtherPhone):
+        service.clear_location(phone="mine")
+    service.attach(back := Phone(), bridge, "mine")
+    assert back.cleared == 0 and back.sent[0] == HOME
+
+
 def test_a_reset_before_any_phone_was_used_asks_for_one(clock):
     with pytest.raises(NoPhone, match="Plug it in"):
         location_service.LocationService(clock).clear_location()
@@ -963,7 +1037,7 @@ class SwitchFirst:
 
 @pytest.mark.parametrize("command", COMMANDS)
 def test_a_phone_switched_while_a_command_waits_is_not_moved(service, bridge, clock, command):
-    """The page showed one phone, and by the time it is this command's turn another one is connected."""
+    """The page showed one phone, and by the time it is this command's turn another one is connected. A Reset is kept for its own."""
     service.set_location(*HOME)
     service.set_location(*PARIS)
     yours = Phone()
@@ -975,7 +1049,7 @@ def test_a_phone_switched_while_a_command_waits_is_not_moved(service, bridge, cl
             service.pause_route(True, phone="yours")
 
     service._lock = SwitchFirst(service, switch)
-    with pytest.raises(OtherPhone):
+    with pytest.raises(NoPhone if command == "reset" else OtherPhone):
         COMMANDS[command](service, "mine")
     state = service.status()
     assert state["moving"] == "route" and state["route"]["paused"] == (command == "resume")

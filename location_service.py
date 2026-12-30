@@ -308,11 +308,16 @@ class LocationService:
     def _reset(self, new=None):
         """Back to real GPS. Until the phone has confirmed it, or a new place is chosen, it gets no place by itself."""
         self._phone.wants_reset = True
-        simulator = new or self._simulator
-        if simulator:
-            self._send(simulator.clear)
-            self._phone.wants_reset, self._phone.is_real = False, True
+        self._send((new or self._simulator).clear)
+        self._phone.wants_reset, self._phone.is_real = False, True
         self._phone.place = self._undo = None
+
+    @staticmethod
+    def _reset_later(phone):
+        """This one is away, so it goes back to real GPS as soon as it returns."""
+        phone.wants_reset, phone.place = True, None
+        raise NoPhone("Your iPhone is not connected. It goes back to its real location as soon as you connect it "
+                      "while the app is open.")
 
     def _jump(self, place):
         before = self._place
@@ -410,6 +415,8 @@ class LocationService:
         with self._line:
             if move.stop.is_set():
                 raise Superseded()          # whoever set it has told the person, or is what they asked for instead
+            if move.kind == "reset" and not self._is_for_this_phone(move):
+                self._reset_later(self._known[move.phone])
             self._check_phone(move.phone)   # again, because it may have been switched since
             if move.kind != "reset":
                 self._check_connection(move.order)
@@ -552,10 +559,10 @@ class LocationService:
     def clear_location(self, phone=None, order=None):
         """Back to real GPS. A phone that is away gets there as soon as it returns."""
         with self._turn(self._arrive("reset", phone, order)):
-            self._reset()
             if self._simulator is None:
-                raise NoPhone("Your iPhone is not connected. It goes back to its real location as soon as you connect it "
-                              "while the app is open.")
+                self._undo = None
+                self._reset_later(self._phone)
+            self._reset()
 
     def get_current(self):
         return as_dict(self._place)
