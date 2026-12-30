@@ -740,10 +740,9 @@ function setUpSearch() {
         endSearch(); // the rows were for what the box said before
         box.replaceChildren();
         if (input.value.trim().length < 2) return;
-        letGo();
         searchTimer = setTimeout(() => search(false), 250);
     });
-    input.addEventListener("focus", showResults);
+    input.addEventListener("focus", () => { letGo(); showResults(); }); // nothing steers from here on
     closeWhenLeft(input.parentElement, endSearch);
     box.addEventListener("focusin", stopSearching); // or the row someone is on would be replaced
     input.addEventListener("keydown", e => {
@@ -773,7 +772,6 @@ function stopSearching() {
 
 function showResults() {
     const box = $("search-results");
-    if (box.children.length) letGo();
     box.classList.toggle("visible", box.children.length > 0);
 }
 
@@ -793,7 +791,6 @@ async function search(enter) {
     stopSearching();
     const input = $("search-input"), box = $("search-results"), query = input.value.trim();
     if (!query) return;
-    letGo();
     let results = [], failed = null;
     try { results = await ask("search", "/api/search?q=" + encodeURIComponent(query)); } catch (e) { if (e.skipped) return; failed = e.message; }
     hideSearch();
@@ -1154,8 +1151,7 @@ async function makeCircle() {
 
 // ── Steering ─────────────────────────────────────────────────
 const KEYS = { w: "n", a: "w", s: "s", d: "e", arrowup: "n", arrowdown: "s", arrowleft: "w", arrowright: "e" };
-const heldKeys = new Set();
-let listKey = null;             // the one that went down in an open list. It repeats there, and one from before does nothing
+const heldKeys = new Map();     // every key that is down and counts, and the direction it steers in, if any
 let heldPad = null;
 let padPointer = null;          // the finger or mouse button that went down on the pad
 // What is held, and when that changed. One press goes from the first key down to the last one up, for the phone shown then.
@@ -1194,13 +1190,26 @@ function setUpSteering() {
         press(null);
     }));
     onClick("btn-joy-stop", () => { letGo(); return command("/api/joystick/stop"); });
+    document.addEventListener("keydown", countKey, true);
     document.addEventListener("keyup", e => { if (heldKeys.delete(e.key.toLowerCase())) steer(); });
     window.addEventListener("blur", letGo);
     setInterval(sayStillHeld, STILL_HELD_EVERY);
 }
 
-/** Let go of every key and button, as when a list opens, or the window loses focus and will not see them released. Whatever
-    is still down does nothing until it is pressed anew. */
+/** The one place that says which key counts, in front of all others that listen: one that was down when everything was let go
+    does nothing until it is pressed anew, wherever the focus is by then. Only Tab goes on, or it would end at the search box. */
+function countKey(e) {
+    const key = e.key.toLowerCase();
+    if (!e.repeat) {
+        if (e.metaKey || e.ctrlKey || e.altKey) letGo(); // a Mac does not report letters released while Cmd is down
+        heldKeys.set(key, null);
+    } else if (!heldKeys.has(key) && key !== "tab") {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+    }
+}
+
+/** Let go of every key and button, as when a list opens, or the window loses focus and will not see them released. */
 function letGo() {
     dropKeys();
     steer();
@@ -1214,12 +1223,12 @@ function forgetPress() {
 
 function dropKeys() {
     heldKeys.clear();
-    heldPad = padPointer = listKey = null;
+    heldPad = padPointer = null;
 }
 
 function heldDirection() {
     if (heldPad) return heldPad;
-    const held = new Set([...heldKeys].map(key => KEYS[key]));
+    const held = new Set(heldKeys.values());
     const ns = held.has("n") ? "n" : held.has("s") ? "s" : "", ew = held.has("e") ? "e" : held.has("w") ? "w" : "";
     return ns + ew || null;
 }
@@ -1285,18 +1294,17 @@ function onKeyDown(e) {
         return;
     }
     if (key === "escape") return closeWhatIsOpen();
-    if (e.metaKey || e.ctrlKey || e.altKey) return letGo(); // a Mac does not report letters released while Cmd is down
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
     const typing = e.target.closest("input:not([type=checkbox]), select, textarea"), list = openList();
     if (KEYS[key] && list && !typing) {
-        if (!e.repeat) listKey = key;
-        if (listKey === key) goToRow(list, e.target, key);
+        goToRow(list, e.target, key);
         return e.preventDefault();
     }
     if (e.repeat || typing) {
         if (KEYS[key] && !typing) e.preventDefault();
         return;
     }
-    if (KEYS[key]) { heldKeys.add(key); steer(); }
+    if (KEYS[key]) { heldKeys.set(key, KEYS[key]); steer(); }
     else if (key === "?") openDialog("shortcuts");
     else if (key === "g") openDialog("notes");
     else if (key === "t") toggleTeleport();
