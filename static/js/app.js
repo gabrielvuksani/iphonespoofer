@@ -88,7 +88,10 @@ function showNotices(notices) {
     });
     if (document.querySelector("dialog[open]")) return; // behind it nobody would see them
     for (const notice of notices.filter(n => !document.querySelector(`.toast[data-notice="${n.id}"]`)))
-        toast(notice.text, notice.type, () => attempt(() => remove("/api/notices/" + notice.id))).dataset.notice = notice.id;
+        toast(notice.text, notice.type, () => {
+            if (ownPress?.answer?.error === notice.text) ownPress.answer.error = null; // also when the app gives the same reason
+            if (notice.id !== "own") attempt(() => remove("/api/notices/" + notice.id));
+        }).dataset.notice = notice.id;
 }
 
 /** Talk to the app. Throws, in words for the person, unless it said yes. */
@@ -101,7 +104,7 @@ async function request(method, path, body, signal) {
         answer = await fetch(path, options);
     } catch (e) {
         checkWanted(signal);
-        throw new Error("The app is not answering. Close it and open it again.");
+        throw new Error("The app did not answer. Close it and open it again.");
     }
     if (answer.headers.get("Content-Type")?.startsWith("application/gpx")) return answer.blob();
     const data = await answer.json().catch(() => ({}));
@@ -110,7 +113,6 @@ async function request(method, path, body, signal) {
         const error = new Error(data.error || "Something went wrong. Try again.");
         error.answered = true;
         error.skipped = answer.status === 409; // something newer took over, so there is nothing to tell
-        error.onlyWhile = data.only_while; // what the connection has to be like for this to be true
         throw error;
     }
     return data;
@@ -185,10 +187,10 @@ async function attempt(action) {
     refresh();
 }
 
-/** It goes when it is not true any more, and with the next press on Connect here. */
+/** The app's answers say how it was, so they are true whenever someone reads them. They go with the next press on Connect here. */
 function sayWhy(e) {
     const press = ownPress;
-    if (!e.skipped) tell(e.message, "error", now => e.onlyWhile ? now.is === e.onlyWhile : !ownPress || ownPress === press);
+    if (!e.skipped) tell(e.message, "error", () => ownPress === press);
 }
 
 function onClick(id, action) { $(id).addEventListener("click", () => attempt(action)); }
@@ -354,27 +356,25 @@ function renderCooldown(c) {
 // ── The connection ───────────────────────────────────────────
 // All that the page says about it is drawn in one place, drawConnection(), from two things: the last status, and what this
 // window's own press on Connect waits for or was told. Nothing else writes there. While anyone connects, it says only that.
-let ownPress = null;            // { wifi } while it waits, then also its answer. It is over with the next status, so both are drawn at once
+let ownPress = null;            // the last one: { wifi, udid }, then also its answer. It is over with the next status, so both are drawn at once
+let drawn = "connecting";       // what the badge says: connecting, none, or the number of the connection
 let toldOf = null;              // the connection that this window has said is there
 let news = [];                  // what it said about the connection or why something failed, and for how long that is true
 let menuText = "", menuFailed = false; // what the open list of iPhones says while it has no rows, and whether it cannot be read
 
 async function connect(wifi, udid = null) {
     // Each one waits for the one before it, and enough of them would hold up everything else, also Stop.
-    if (ownPress && !ownPress.isOver) return tell("The app is still connecting. Pick again once that is over.", "error", now => now.is === "connecting");
-    ownPress = { wifi };
+    if (ownPress && !ownPress.isOver) return tell("The app is still connecting. Pick again once that is over.", "error", () => drawn === "connecting");
+    ownPress = { wifi, udid };
     drawConnection();
-    const asked = command("/api/device/connect", { wifi, udid });
-    refresh(); // so it is known which connection there was before the answer
-    const answer = await asked.then(({ stopped }) => ({ stopped }), e => ({ error: e.message }));
-    ownPress.answer = { ...answer, before: shown?.connection };
+    ownPress.answer = await command("/api/device/connect", { wifi, udid }).then(({ stopped }) => ({ stopped }), e => ({ error: e.message }));
     refresh();
 }
 
 /** Say something that is only true for a while. It goes as soon as it is not any more, and is never there twice. */
-function tell(text, type, isTrue, stays = false) {
+function tell(text, type, isTrue) {
     news.filter(n => n.text === text).forEach(n => n.el.remove());
-    news = [...news.filter(n => n.el.isConnected), { text, isTrue, el: toast(text, type, stays ? () => {} : null) }];
+    if (isTrue()) news = [...news.filter(n => n.el.isConnected), { text, isTrue, el: toast(text, type) }];
 }
 
 /** Only what changed, or a screen reader would say it again. */
@@ -414,19 +414,23 @@ function drawConnection() {
 
     // Messages. Until the app has heard of a press here, its status can still say why an older one failed.
     const notices = (shown?.notices ?? []).filter(n => !(waits && !phone.connecting && n.about === "connection"));
-    const connection = phone.connected ? shown.connection : null, notice = notices.find(n => n.about === "connection")?.id;
-    const now = { is: connecting ? "connecting" : connection ?? "none", notice };
-    news.forEach(n => { if (!n.isTrue(now) || notices.some(({ text }) => text === n.text)) n.el.remove(); });
+    const connection = phone.connected ? shown.connection : null, answer = connecting ? null : ownPress?.answer;
+    drawn = connecting ? "connecting" : connection ?? "none";
+    if (answer?.error) {
+        // It stays until what was asked for is there, the iPhone that was picked or else any, or until the app has a newer reason.
+        const isThere = phone.connected && [null, phone.udid].includes(ownPress.udid), reason = notices.find(n => n.about === "connection")?.id ?? 0;
+        answer.beside ??= reason;
+        if (isThere || reason && reason !== answer.beside) answer.error = null;
+        else if (!notices.some(n => n.text === answer.error)) notices.push({ id: "own", text: answer.error, type: "error" });
+    }
+    news.forEach(n => { if (!n.isTrue() || notices.some(({ text }) => text === n.text)) n.el.remove(); });
     showNotices(notices);
-    if (connecting || !shown) return;
-    const { error, stopped, before } = ownPress?.answer ?? {}, also = stopped ? ". The " + stopped + " stopped." : "";
-    ownPress = null;
-    if (connection && connection !== toldOf) tell("iPhone connected" + (phone.connection_type ? " (" + phone.connection_type + ")" : "") + also, "success", later => later.is === connection);
-    if (!connection && toldOf && phone.lost) tell("The iPhone disconnected" + also, "error", later => later.is === "none");
+    if (connecting) return;
+    const also = answer?.stopped ? ". The " + answer.stopped + " stopped." : "";
+    if (answer) answer.stopped = null; // said once
+    if (connection && connection !== toldOf) tell("iPhone connected" + (phone.connection_type ? " (" + phone.connection_type + ")" : "") + also, "success", () => drawn === connection);
+    if (!connection && toldOf && phone.lost) tell("The iPhone disconnected" + also, "error", () => drawn === "none");
     toldOf = connection;
-    // It is out of date once there is a newer connection, someone tries again, or the app has another reason.
-    if (error && (!connection || connection === before) && !notices.some(n => n.text === error))
-        tell(error, "error", later => later.is === now.is && (!later.notice || later.notice === notice), true);
 }
 
 /** Phones with the same chip have ids that begin alike, so the end tells them apart. */
@@ -1256,7 +1260,7 @@ async function steer() {
 /** Two keys can fail for one reason. As long as that is on the screen it is not said again. */
 function steeringEnded(e) {
     forgetPress();
-    if (![...document.querySelectorAll(".toast")].some(t => t.textContent === e.message)) sayWhy(e);
+    if (![...document.querySelectorAll(".toast:not(.out)")].some(t => t.textContent === e.message)) sayWhy(e);
 }
 
 function stopPress(press, given) { return command("/api/joystick/stop", { press: press.id }, { from: press.from, given }); }

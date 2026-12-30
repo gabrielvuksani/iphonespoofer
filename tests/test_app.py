@@ -381,7 +381,7 @@ MOVES = {
 def test_whatever_moves_a_phone_names_the_one_on_the_page(connected, phone, address, shown):
     """Another page can have switched phones, or one was connected since."""
     said = connected.post(address, json={**MOVES[address], "phone": shown})
-    assert said.status_code == 412 and "Nothing was changed" in said.json["error"]
+    assert said.status_code == 412 and "nothing was changed" in said.json["error"]
     assert phone.sent == [] and phone.cleared == 0
     assert connected.get("/api/history").json == []
 
@@ -396,7 +396,7 @@ def test_a_schedule_only_moves_the_phone_it_was_made_for(connected, phone, in_us
     run_schedules(MONDAY_8)
     assert (10, 20) not in yours.sent
     assert connected.get("/api/status").json["moving"] == "route", "the other phone goes on with what it was doing"
-    assert notices(connected) == ['The schedule "Work" did not run. It is for another iPhone.']
+    assert notices(connected) == ['The schedule "Work" did not run, because another iPhone was in use.']
     in_use("mine", phone)
     run_schedules(MONDAY_8)
     assert phone.sent[0] == (10, 20)
@@ -444,7 +444,7 @@ def test_a_schedule_whose_connection_ends_first_says_so(connected, in_use, monke
     monkeypatch.setattr(location, "_arrive", switch_first)
     run_schedules(MONDAY_8)
     assert yours.sent == [] and len(notices(connected)) == 1
-    assert notices(connected)[0].startswith('The schedule "Work" did not run. The connection to the iPhone is not the same any more')
+    assert notices(connected)[0].startswith('The schedule "Work" did not run. The connection to the iPhone was not the same any more')
 
 
 @pytest.mark.parametrize("connecting", [False, True])
@@ -548,7 +548,7 @@ def test_schedules_that_cannot_be_read_say_so_once_and_name_what_was_missed(watc
         watch.check(at(8, minute))
         watch.check(at(8, minute))
     said = connected.get("/api/status").json["notices"]
-    assert len(said) == 1 and "schedules cannot run" in said[0]["text"]
+    assert len(said) == 1 and "so none of them could run" in said[0]["text"]
     connected.delete(f"/api/notices/{said[0]['id']}")
     watch.check(at(8, 3))
     assert notices(connected) == [], "read and closed, and it is still the same trouble"
@@ -1039,12 +1039,14 @@ def test_the_status_reads_the_connection_first_and_once(connected, monkeypatch):
     assert after["phone"]["connecting"] and [n["about"] for n in after["notices"]] == ["connection"]
 
 
-def test_a_refusal_says_when_it_is_out_of_date(connected):
+def test_a_refusal_is_only_its_words(connected):
+    """They are true whenever someone reads them, so the page needs to know nothing else about them."""
     location = app.connection.location
     location.link.looked(False, False)
     location.detach()
-    assert connected.post("/api/location/set", json={"lat": 1, "lon": 2}).json["only_while"] == "none"
+    answers = [connected.post("/api/location/set", json={"lat": 1, "lon": 2})]
     with location.link.attempt():
-        assert connected.post("/api/location/set", json={"lat": 1, "lon": 2}).json["only_while"] == "connecting"
-    assert connected.post("/api/location/clear").json["only_while"] is None
-    assert connected.post("/api/location/set", json={"lat": 91, "lon": 2}).json["only_while"] is None
+        answers.append(connected.post("/api/location/set", json={"lat": 1, "lon": 2}))
+    answers += [connected.post("/api/location/clear"), connected.post("/api/location/set", json={"lat": 91, "lon": 2})]
+    assert [answer.status_code for answer in answers] == [503, 503, 503, 400]
+    assert all(list(answer.json) == ["error"] for answer in answers)

@@ -335,7 +335,7 @@ def test_a_command_that_names_no_connection_is_for_none(page, phone, shown):
     assert message.finish() == 410 and "othing was changed" in message.said["error"]
     unplug()
     message = page.give(path, **{**body, "connection": shown})
-    assert message.finish() == 503 and "No iPhone is connected" in message.said["error"]
+    assert message.finish() == 503 and "No iPhone was connected" in message.said["error"]
     assert not went_near(phone, tuple(ROME.values())) and len(phone.sent) == sent
 
 

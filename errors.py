@@ -1,27 +1,23 @@
-"""What can go wrong, in words the person using the app can act on."""
+"""What can go wrong, in words the person using the app can act on. They say how it was, because the connection can be another
+one by the time someone reads them. How it is, only the page's badge says. tests/test_wording.py holds the app to this."""
 
 
 class Problem(Exception):
     """Something the person can put right, such as a wrong number."""
 
     status = 400
-    only_while = None   # "none" or "connecting": once the connection is something else, the page takes this away
 
 
 class NoPhone(Problem):
     status = 503
 
-    def __init__(self, text=None):
-        super().__init__(text or "No iPhone is connected. Plug it in and connect first.")
-        self.only_while = None if text else "none"
+    def __init__(self, text="No iPhone was connected, so nothing was changed."):
+        super().__init__(text)
 
 
 class StillConnecting(NoPhone):
-    """There can be one in a moment, so nobody is told to connect."""
-
     def __init__(self):
-        super().__init__("The app is still connecting. Try again once that is over.")
-        self.only_while = "connecting"
+        super().__init__("The app was still connecting, so nothing was changed. Try again when your iPhone is connected.")
 
 
 class OtherPhone(Problem):
@@ -30,7 +26,7 @@ class OtherPhone(Problem):
     status = 412
 
     def __init__(self):
-        super().__init__("The iPhone in use is another one now. Nothing was changed. Look at the top right, then try again.")
+        super().__init__("Another iPhone was in use by then, so nothing was changed. Look at the top right, then try again.")
 
 
 class ConnectionEnded(Problem):
@@ -39,7 +35,7 @@ class ConnectionEnded(Problem):
     status = 410
 
     def __init__(self):
-        super().__init__("The connection to the iPhone is not the same any more, so nothing was changed. "
+        super().__init__("The connection to the iPhone was not the same any more, so nothing was changed. "
                          "Look at the top right, then try again.")
 
 

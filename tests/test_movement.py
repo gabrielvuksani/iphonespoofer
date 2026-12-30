@@ -470,27 +470,28 @@ def test_a_reset_for_a_phone_that_is_not_in_use_is_refused(service, bridge):
 
 @pytest.mark.parametrize("command", ["warp", "undo", "joystick", "route", "wander", "reset"])
 def test_while_the_app_connects_nothing_tells_the_person_to_connect(service, command):
-    """Before that it says so, and afterwards too when that did not work."""
+    """It can connect by itself a moment later, and then the answer is still on the screen. So each one says how it was."""
     def said():
         with pytest.raises(NoPhone) as refused:
             COMMANDS[command](service, "mine")
-        return str(refused.value), refused.value.only_while
+        return str(refused.value)
 
     service.link.looked(False, False)
     service.detach()
     alone = said()
     with service.link.attempt():
         connecting = said()
-    if command == "reset":      # it is kept, which is true whatever the connection does
-        assert alone == connecting and alone[1] is None and "you connect" not in alone[0]
+    if command == "reset":      # it is kept
+        assert alone == connecting == ("Your iPhone was not connected. It goes back to its real location as soon as it is "
+                                       "connected again while the app is open.")
     else:
-        assert connecting == ("The app is still connecting. Try again once that is over.", "connecting")
-        assert alone == ("No iPhone is connected. Plug it in and connect first.", "none")
+        assert connecting == "The app was still connecting, so nothing was changed. Try again when your iPhone is connected."
+        assert alone == "No iPhone was connected, so nothing was changed."
     assert said() == alone
 
 
 def test_a_reset_before_any_phone_was_used_asks_for_one(clock):
-    with pytest.raises(NoPhone, match="Plug it in"):
+    with pytest.raises(NoPhone, match="No iPhone was connected"):
         location_service.LocationService(clock).clear_location()
 
 
@@ -512,7 +513,7 @@ def test_a_place_is_given_back_only_after_a_short_absence(service, bridge, clock
     else:
         assert back.sent == [] and back.cleared == 1
         assert service.get_current() is None
-        assert said == ["Your iPhone was away for a while, so it is back at its real location."]
+        assert said == ["Your iPhone was away for a while, so it went back to its real location."]
 
 
 def test_a_night_asleep_counts_as_an_absence(service, bridge, clock):
@@ -1061,7 +1062,7 @@ def test_a_command_for_another_phone_changes_nothing(service, phone, clock, comm
         service.pause_route(True)
     clock.run(service, 3)
     before = service.status()
-    with pytest.raises(OtherPhone, match="Nothing was changed"):
+    with pytest.raises(OtherPhone, match="nothing was changed"):
         COMMANDS[command](service, shown)
     clock.run(service, 3)
     after = service.status()
@@ -1242,7 +1243,7 @@ def test_a_stop_for_another_phone_ends_nothing(service, bridge, monkeypatch, kin
     STARTS[kind](service)
 
     def stop(shown):
-        with pytest.raises(OtherPhone, match="Nothing was changed"):
+        with pytest.raises(OtherPhone, match="nothing was changed"):
             service.stop(kind, phone=shown)
 
     for shown in ("mine", ""):

@@ -262,7 +262,7 @@ class LocationService:
             self.link.connected({**(about or {"udid": phone}), "connection": number})
             self._hold()
             if away:
-                self.report("Your iPhone was away for a while, so it is back at its real location.", "warning")
+                self.report("Your iPhone was away for a while, so it went back to its real location.", "warning")
 
     def detach(self, on_purpose=False):
         """Send nothing more over this connection, and begin nothing that was asked for it, whichever phone comes next.
@@ -334,7 +334,7 @@ class LocationService:
     def _reset_later(phone):
         """This one is away, so it goes back to real GPS as soon as it returns."""
         phone.wants_reset, phone.place = True, None
-        raise NoPhone("Your iPhone is not connected. It goes back to its real location as soon as it is connected again "
+        raise NoPhone("Your iPhone was not connected. It goes back to its real location as soon as it is connected again "
                       "while the app is open.")
 
     def _jump(self, place):
