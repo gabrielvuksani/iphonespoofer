@@ -3,6 +3,7 @@
    ═══════════════════════════════════════════════════ */
 
 :root {
+    color-scheme: dark;     /* for what the browser draws itself, such as menus and check boxes */
     --bg: #0A0A0F;
     --surface: rgba(15, 15, 22, 0.95);  /* the map shows through, and text on it stays readable over any map */
     --surface-solid: #0F0F16;
@@ -487,6 +488,7 @@ button.saved-pick { cursor: pointer; }
     font-size: 12px; font-family: var(--font); outline: none;
 }
 .route-options select:focus { border-color: var(--border-focus); }
+.route-options option { background: var(--surface-solid); color: var(--text); }
 
 .check-label {
     font-size: 11px; color: var(--text-tertiary);
@@ -500,7 +502,6 @@ button.saved-pick { cursor: pointer; }
 .route-progress {
     display: flex; align-items: center; gap: 6px; margin-top: 6px;
 }
-.route-progress.hidden { display: none; }
 
 .progress-track {
     flex: 1; height: 3px;
@@ -622,8 +623,6 @@ button.saved-pick { cursor: pointer; }
     outline: none; transition: all 0.2s;
     margin-bottom: 6px; box-sizing: border-box;
 }
-#schedule-time { color-scheme: dark; }
-body.light #schedule-time { color-scheme: light; }
 .form-input:focus {
     border-color: var(--border-focus);
     box-shadow: 0 0 0 2px var(--accent-glow);
@@ -860,7 +859,6 @@ kbd {
     box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
     animation: slideDown 0.15s ease;
 }
-#device-dropdown.hidden { display: none; }
 #device-dropdown .empty-state { padding: 8px 10px; }
 
 .device-option {
@@ -1129,6 +1127,7 @@ kbd {
 /* ── Light theme ─────────────────────────────────── */
 
 body.light {
+    color-scheme: light;
     --bg: #F0F2F5;
     --surface: rgba(255, 255, 255, 0.95);
     --surface-solid: #FFFFFF;
