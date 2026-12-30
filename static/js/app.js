@@ -799,7 +799,7 @@ function loadProfiles() {
 
 function loadRoutes() {
     return loadList("route-history-list", "/api/routes", "No saved routes", r => ({
-        name: r.name, detail: r.distance_km > 0 ? r.distance_km.toFixed(1) + " km" : "",
+        name: r.name, detail: Number.isFinite(r.distance_km) && r.distance_km > 0 ? r.distance_km.toFixed(1) + " km" : "",
         pick: () => attempt(() => {
             const points = Array.isArray(r.waypoints) ? r.waypoints : [];
             if (points.length < 2 || !points.every(p => isPlace({ lat: p.lat, lon: p.lng }))) throw new Error("That route has points that are not on the map");
