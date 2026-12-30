@@ -97,15 +97,16 @@ class Link:
         return State("gave up", reason=self._says(GAVE_UP))
 
     def connected(self, phone):
-        """Only why another one that was picked did not work still counts then."""
-        def new(now):
-            goes_on = now.reason and now.reason.picked not in (None, phone["udid"])
-            return State("connected", phone, now.reason if goes_on else None)
-
-        self._change(new)
+        self._change(lambda now: self._works(now, phone))
 
     def answered(self):
-        self._change(lambda now: now._replace(stage="connected", again=None) if now.stage == "again" and now.phone else now)
+        self._change(lambda now: self._works(now, now.phone) if now.stage == "again" and now.phone else now)
+
+    @staticmethod
+    def _works(now, phone):
+        """Only why another one that was picked did not work still counts then."""
+        goes_on = now.reason and now.reason.picked not in (None, phone["udid"])
+        return State("connected", phone, now.reason if goes_on else None)
 
     def stopped_answering(self):
         self._change(lambda now: now._replace(stage="again", again=self._says(AGAIN)) if now.stage == "connected" else now)

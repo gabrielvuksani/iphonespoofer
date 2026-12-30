@@ -215,6 +215,8 @@ class World:
         shown = self.shown()
         if self.using:
             if not self.wire.missed:
+                if self.stage == "again" and self.reason and self.reason[1] in (None, self.using[0]):
+                    self.reason = None      # what was asked for is there
                 self.stage = "connected"
                 self.wants_reset = False
             elif self.stage == "connected" and shown == ("connecting", AGAIN):
@@ -473,6 +475,9 @@ NAMED = {
         "unplugged", "4 s", "Connect, and a prompt", "refuses", "plugged in", "4 s", "the prompt is refused", "4 s"],
     "the app has a newer reason": ["unplugged", "4 s", "Connect", "refuses", "plugged in", "4 s"],
     "a second press fails for another reason": ["unplugged", "4 s", "Connect", "no admin", "picks another", "Connect"],
+    "a press is refused while it is silent, and it answers after all": [*SILENT, "no admin", "Connect", "answers again", "Warp", "4 s"],
+    "it is picked and refused while it is silent, and it answers after all": [
+        *SILENT, "no admin", "picks it again", "answers again", "Warp", "4 s"],
     "it goes silent after another one was refused, and answers again": [
         "Warp home", "no admin", "picks another", *SILENT, "answers again", "Warp", "4 s"],
     "it goes silent for good after another one was refused": ["Warp home", "no admin", "picks another", *SILENT, "unplugged", "4 s"],
