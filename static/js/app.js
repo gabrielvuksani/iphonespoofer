@@ -637,11 +637,12 @@ function setUpSearch() {
         if (input.value.trim().length > 1) searchTimer = setTimeout(() => search(false), 250);
     });
     input.addEventListener("focus", () => box.classList.toggle("visible", box.children.length > 0));
-    // Tab leads out of it, and the list would lie over what comes next. When nothing takes the focus the search goes on:
-    // Safari gives none to a button, so a click on a row looks like that.
+    // Tab leads out of it, and the list would lie over what comes next. A press on a row is no way out, but looks like one,
+    // because Safari gives buttons no focus. When the whole window loses it, Safari tells only the window.
     input.parentElement.addEventListener("focusout", e => {
-        if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) endSearch();
+        if (!e.currentTarget.contains(e.relatedTarget) && !box.matches(":active")) endSearch();
     });
+    window.addEventListener("blur", endSearch);
     input.addEventListener("keydown", e => {
         const current = box.querySelector(".highlighted");
         if (e.key === "ArrowDown" || e.key === "ArrowUp") {
