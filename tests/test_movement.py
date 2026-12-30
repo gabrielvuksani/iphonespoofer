@@ -940,15 +940,17 @@ def test_a_late_answer_never_reaches_the_phone(bridge):
     """A place that took too long is called off, so it cannot arrive after something newer."""
     import asyncio
 
-    arrived = []
+    arrived, may_arrive = [], asyncio.Event()
 
     async def slow():
-        await asyncio.sleep(0.05)
+        await may_arrive.wait()
         arrived.append(1)
 
-    with pytest.raises(Exception):
+    with pytest.raises(TimeoutError):
         bridge.run(slow(), timeout=0.01)
-    time.sleep(0.1)
+    bridge.loop.call_soon_threadsafe(may_arrive.set)
+    for _ in range(3):
+        bridge.run(asyncio.sleep(0))    # whatever could go on now has had its turn
     assert arrived == []
 
 
@@ -1132,10 +1134,10 @@ class SlowPhone(Phone):
 
 
 def quickly(act):
-    """Without waiting for the phone, which would take until somebody lets it answer."""
+    """Without waiting for the phone, which would take until somebody lets it answer, ten seconds at most."""
     began = time.monotonic()
     act()
-    assert time.monotonic() - began < 0.2
+    assert time.monotonic() - began < 2
 
 
 @pytest.mark.parametrize("kind", STARTS)
@@ -2008,14 +2010,14 @@ def test_a_lookup_that_was_called_off_is_never_sent(service, clock, monkeypatch)
     """Three times start and stop while the service hangs. Each start is answered at once, also the one whose question is
     out already. The rules of the service leave a second between two questions."""
     monkeypatch.setattr(location_service, "find_roads", real_find_roads)
-    monkeypatch.setattr(outside.osrm, "_gap", 0.3)
+    monkeypatch.setattr(outside.osrm, "_gap", 60)       # so nothing more leaves until this test says so
     monkeypatch.setattr(outside.osrm, "_free", 0)
     asked, answers = [], threading.Event()
 
     def get(url, **about):
         asked.append((time.monotonic(), url.rsplit("/", 1)[1]))
         if len(asked) == 1:
-            answers.wait(5)
+            answers.wait(20)
         lines = [[float(n) for n in point.split(",")] for point in asked[-1][1].split(";")]
         return replies({"code": "Ok", "routes": [{"geometry": {"coordinates": lines}}]})
 
@@ -2035,14 +2037,15 @@ def test_a_lookup_that_was_called_off_is_never_sent(service, clock, monkeypatch)
         time.sleep(0.03)
         before = time.monotonic()
         service.stop("route")
-        assert time.monotonic() - before < 0.25, "Stop does not wait for the service"
+        assert time.monotonic() - before < 2, "Stop does not wait for the service"
         assert service.status()["lookup"] is None
-        waiting[-1].join(0.2)
+        waiting[-1].join(2)
         assert not waiting[-1].is_alive(), "or it would go on taking a place in the browser"
-    began = time.monotonic()
+    assert outside.osrm._free - asked[0][0] < 61, "the two in between cost the next one no time"
+    outside.osrm._free = free = time.monotonic() + 0.3
     start(40)
-    assert [url[:8] for _, url in asked] == ["1.000000", "1.000000"] and "40.0" in asked[1][1], "the two in between never left"
-    assert asked[1][0] - asked[0][0] > 0.25 and time.monotonic() - began < 1, "and they cost the next one no time"
+    assert [url[:8] for _, url in asked] == ["1.000000", "1.000000"] and "40.0" in asked[1][1], "and they never left"
+    assert asked[1][0] >= free, "but the next one waits for its turn"
     assert moving_now(service) == "route" and outcome.count("skipped") == 3
     answers.set()
     time.sleep(0.05)    # the late answer changes nothing

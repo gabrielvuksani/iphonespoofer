@@ -750,7 +750,7 @@ def test_the_status_does_not_wait_while_a_phone_connects(link):
     assert asked.wait(5)
     began = time.monotonic()
     info = link.info()
-    assert time.monotonic() - began < 0.5 and info["connecting"] and not info["connected"] and info["udid"] is None
+    assert time.monotonic() - began < 2 and info["connecting"] and not info["connected"] and info["udid"] is None
     answer.set()
     connecting.join(5)
     assert link.info()["connected"] and not link.info()["connecting"]

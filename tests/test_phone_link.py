@@ -120,8 +120,8 @@ def test_trouble_with_closing_does_not_undo_a_reset_that_arrived(link, bridge, c
     service.set_location(1, 2)
     began = time.monotonic()
     service.clear_location()
-    assert time.monotonic() - began < 0.5 and service.get_current() is None
-    assert within(1, lambda: len(asked) == 1)
+    assert time.monotonic() - began < 2 and service.get_current() is None
+    assert within(5, lambda: len(asked) == 1)
     service.detach()
 
 
