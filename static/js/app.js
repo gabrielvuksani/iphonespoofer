@@ -146,9 +146,31 @@ let turn = 0;
 function onScreenNow() { return { phone: shown?.target ?? null, connection: shown?.connection ?? null }; }
 async function command(path, body, { from = onScreenNow(), given = ++turn, signal } = {}) {
     const about = { ...body, ...from, page: PAGE, turn: given };
-    const answer = await post(path, about, signal);
+    const answer = await (/location|move|start/.test(path) ? whenThereIsRoom(path, about, signal) : post(path, about, signal));
     // Whatever moves the phone ends a start that was asked for before it, and so do its Stop and a switch. A later start goes on.
     if (starting?.given < given && /location|start|move|route.stop|connect/.test(path)) starting = null;
+    return answer;
+}
+
+/** What may have to wait for the iPhone or for roads. Those take places in the browser too, see ask(). So there are three at
+    most, and the next one waits here. That is safe, because it says when it was given and for what. Warp and Reset never
+    wait: nothing before them counts any more, so if need be nobody waits for the answers to that. Only the oldest, which can
+    be at the iPhone already, and the last Reset before a Warp are still heard. */
+const waiting = new Set(), ROOM = 3;
+async function whenThereIsRoom(path, about, signal) {
+    const isReset = path.endsWith("clear"), setsPlace = isReset || path.endsWith("set");
+    stopAsking("start"); // the map goes where the iPhone goes now
+    if (!setsPlace) while (waiting.size >= ROOM) await Promise.race([...waiting].map(other => other.isOver));
+    else if (waiting.size >= ROOM) {
+        const lastReset = isReset ? null : [...waiting].filter(other => other.isReset).at(-1);
+        [...waiting].slice(1).forEach(other => { if (other !== lastReset) other.ends.abort(); });
+    }
+    checkWanted(signal);
+    const mine = { isReset, ends: new AbortController() };
+    signal?.addEventListener("abort", () => mine.ends.abort());
+    const answer = post(path, about, mine.ends.signal).finally(() => waiting.delete(mine));
+    mine.isOver = answer.catch(() => {});
+    waiting.add(mine);
     return answer;
 }
 
