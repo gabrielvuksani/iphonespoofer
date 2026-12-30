@@ -48,6 +48,7 @@ class Link:
         self._lock = threading.Lock()   # nobody waits for anything while holding it
         self._closed = False
         self._newest = None             # the attempt that began last
+        self._times = 0                 # that a phone has been connected, or has answered after all
 
     def _says(self, text, picked=None):
         return Message(next(self._ids), text, picked)
@@ -63,7 +64,8 @@ class Link:
         """Someone connects a phone, from the press until it is over, whatever that has to wait for. If it fails, everyone can
         read why, and the error knows that message by its number."""
         self._newest = mine = object()
-        before = self._change(lambda now: now, attempts=1).phone
+        before = self._times
+        self._change(lambda now: now, attempts=1)
         after = lambda now: now
         try:
             yield
@@ -79,10 +81,9 @@ class Link:
         finally:
             self._change(after, attempts=-1)
 
-    @staticmethod
-    def _after_a_press(now, reason, before):
-        """It counts, unless what was asked for has been connected since."""
-        is_there = now.phone and now.phone is not before and reason.picked in (None, now.phone["udid"])
+    def _after_a_press(self, now, reason, before):
+        """It counts, unless what was asked for has been connected since, and still is."""
+        is_there = now.stage == "connected" and self._times > before and reason.picked in (None, now.phone["udid"])
         return now if is_there else now._replace(reason=reason)
 
     def _after_its_own(self, now, reason, is_trouble, is_newest):
@@ -102,9 +103,9 @@ class Link:
     def answered(self):
         self._change(lambda now: self._works(now, now.phone) if now.stage == "again" and now.phone else now)
 
-    @staticmethod
-    def _works(now, phone):
+    def _works(self, now, phone):
         """Only why another one that was picked did not work still counts then."""
+        self._times += 1
         goes_on = now.reason and now.reason.picked not in (None, phone["udid"])
         return State("connected", phone, now.reason if goes_on else None)
 

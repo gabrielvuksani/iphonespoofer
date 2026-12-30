@@ -197,15 +197,20 @@ class World:
         self.stage, self.reason = "gave up", (GAVE_UP, None)
 
     def is_connected(self, udid):
-        self.using, self.stage, self.connections = (udid, self.listed[udid]), "connected", self.connections + 1
-        if self.reason and self.reason[1] in (None, udid):
+        self.using = udid, self.listed[udid]
+        self.works()
+
+    def works(self):
+        self.stage, self.connections = "connected", self.connections + 1
+        if self.reason and self.reason[1] in (None, self.using[0]):
             self.reason = None
 
     def has_failed(self, error, picked, began):
-        """A person's press. Its words count unless what it asked for has been connected since it began, and still is."""
+        """A person's press. Its words count unless what it asked for has been connected since it began, and still is. One that
+        was silent and answers after all counts as connected anew."""
         words = str(error)
         assert words.startswith(WHY_A_PRESS_FAILED) and type(error.notice) is int
-        if not (self.using and self.connections > began and picked in (None, self.using[0])):
+        if not (self.stage == "connected" and self.connections > began and picked in (None, self.using[0])):
             self.reason = words, picked
             if self.expected()[1] == words:
                 assert error.notice in [n["id"] for n in self.status()["notices"]], "the page finds them by their number"
@@ -215,9 +220,8 @@ class World:
         shown = self.shown()
         if self.using:
             if not self.wire.missed:
-                if self.stage == "again" and self.reason and self.reason[1] in (None, self.using[0]):
-                    self.reason = None      # what was asked for is there
-                self.stage = "connected"
+                if self.stage == "again":
+                    self.works()
                 self.wants_reset = False
             elif self.stage == "connected" and shown == ("connecting", AGAIN):
                 nothing_held = self.wants_reset or self.status()["location"] is None
@@ -478,6 +482,17 @@ NAMED = {
     "a press is refused while it is silent, and it answers after all": [*SILENT, "no admin", "Connect", "answers again", "Warp", "4 s"],
     "it is picked and refused while it is silent, and it answers after all": [
         *SILENT, "no admin", "picks it again", "answers again", "Warp", "4 s"],
+    "it answers while the prompt waits, and then the prompt is refused": [
+        *SILENT, "Connect, and a prompt", "answers again", "Warp", "the prompt is refused", "4 s"],
+    "it was picked, answers while the prompt waits, and then the prompt is refused": [
+        *SILENT, "picks it again, and a prompt", "answers again", "Warp", "the prompt is refused", "4 s"],
+    "another one was picked, it answers while the prompt waits, and then the prompt is refused": [
+        *SILENT, "picks another, and a prompt", "answers again", "Warp", "the prompt is refused", "4 s"],
+    "it goes silent and answers while the prompt waits for it": [
+        "Warp home", "picks it again, and a prompt", *SILENT, "answers again", "Warp", "the prompt is refused", "4 s"],
+    "it is connected and goes silent before the prompt is refused": [
+        "Warp home", "unplugged", "4 s", "Connect, and a prompt", "plugged in", "4 s", *SILENT, "the prompt is refused",
+        "answers again", "Warp", "4 s"],
     "it goes silent after another one was refused, and answers again": [
         "Warp home", "no admin", "picks another", *SILENT, "answers again", "Warp", "4 s"],
     "it goes silent for good after another one was refused": ["Warp home", "no admin", "picks another", *SILENT, "unplugged", "4 s"],
