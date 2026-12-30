@@ -402,8 +402,12 @@ async function toggleDeviceMenu() {
         });
         return option;
     }));
-    if (!phones.length) menu.append(element("div", "empty-state", failed || "No devices found"));
     menu.classList.remove("hidden");
+    if (!phones.length) {
+        const text = element("div", "empty-state", failed || "No devices found");
+        text.setAttribute("role", "status"); // read out, because it cannot have the focus
+        menu.append(text);
+    }
     badge.setAttribute("aria-expanded", "true");
     menu.querySelector("button")?.focus();
 }
