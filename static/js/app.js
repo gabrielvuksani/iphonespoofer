@@ -1171,6 +1171,10 @@ function onKeyDown(e) {
     }
     if (key === "escape") return closeWhatIsOpen();
     if (e.metaKey || e.ctrlKey || e.altKey) return letGo(); // a Mac does not report letters released while Cmd is down
+    if (KEYS[key] && e.target.closest("#device-dropdown, #search-results")) {
+        if (!heldKeys.has(key)) goToRow(e.target, key); // one that was held when the list opened steers until it is let go
+        return e.preventDefault();
+    }
     const typing = e.target.closest("input:not([type=checkbox]), select, textarea");
     if (e.repeat || typing) {
         if (KEYS[key] && !typing) e.preventDefault();
@@ -1184,6 +1188,14 @@ function onKeyDown(e) {
     else if (key === "-") map.zoomOut();
     else return;
     e.preventDefault();
+}
+
+/** In an open list the arrows choose a row. */
+function goToRow(row, key) {
+    const next = key === "arrowdown" ? row.nextElementSibling : key === "arrowup" ? row.previousElementSibling : null;
+    if (!next) return;
+    highlight(null); // the one that was marked from the search box
+    next.focus();
 }
 
 function closeWhatIsOpen() {
