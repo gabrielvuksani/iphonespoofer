@@ -775,20 +775,20 @@ def test_closing_while_a_phone_is_being_connected_does_not_trip(link, monkeypatc
 
 
 def test_a_phone_that_is_there_only_after_closing_is_not_shown_as_connected(link, monkeypatch):
-    """Closing lands between the last look at that and the moment the iPhone takes its place back."""
+    """Closing lands right after the last look at that, and lets go of everything. The iPhone still takes its place back."""
     monkeypatch.setattr(tunnel_service, "close_prompt", lambda: None)
     link.connect(udid="mine")
     link.location.set_location(40, -74)
-    seen, real = [], link.location.attach
+    real = link._closed.is_set
 
-    def attach(*about):
+    def is_set():
+        monkeypatch.setattr(link._closed, "is_set", real)
         link.close()
-        real(*about)
-        seen.append(link.info()["connected"])
+        return False
 
-    monkeypatch.setattr(link.location, "attach", attach)
-    seen.append(link.connect(udid="mine")["connected"])
-    assert seen == [False, False] and state(link) is None
+    monkeypatch.setattr(link._closed, "is_set", is_set)
+    assert not link.connect(udid="mine")["connected"]
+    assert state(link) is None and link.phones[USB["address"]].sent[0] == (40, -74)
 
 
 def test_a_refused_password_is_reported(link, monkeypatch):
