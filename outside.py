@@ -2,6 +2,7 @@
 
 import threading
 import time
+from concurrent.futures import Future, wait
 
 import requests as http_requests
 
@@ -34,10 +35,24 @@ class Service:
             called_off.wait(left)
 
     def ask(self, path="", params=None, timeout=5, called_off=None):
-        """What it says, as a dictionary. That can also be why it cannot help."""
-        self._wait(called_off or threading.Event())
+        """What it says, as a dictionary. That can also be why it cannot help. Whoever calls it off hears nothing more at once.
+        What was already sent goes on until its time is over, because nobody can take that back."""
+        called_off = called_off or threading.Event()
+        self._wait(called_off)
+        said = Future()
+
+        def send():
+            try:
+                said.set_result(get(self._url + path, params, timeout))
+            except Exception as e:
+                said.set_exception(e)
+
+        threading.Thread(target=send, daemon=True).start()
+        while not wait([said], timeout=0.05).done:
+            if called_off.is_set():
+                raise Superseded()
         try:
-            answer = get(self._url + path, params, timeout)
+            answer = said.result()
         except http_requests.RequestException as e:
             print(f"[!] {self._name} did not answer: {e!r}")
             raise LookupFailed(f"{self._name} did not answer. Check your internet connection and try again.") from None

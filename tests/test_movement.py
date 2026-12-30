@@ -1866,7 +1866,8 @@ def test_an_answer_without_a_usable_route_is_trouble_at_the_service(road_service
 
 
 def test_a_lookup_that_was_called_off_is_never_sent(service, clock, monkeypatch):
-    """Three times start and stop while the service hangs. Its rules leave a second between two questions."""
+    """Three times start and stop while the service hangs. Each start is answered at once, also the one whose question is
+    out already. The rules of the service leave a second between two questions."""
     monkeypatch.setattr(location_service, "find_roads", real_find_roads)
     monkeypatch.setattr(outside.osrm, "_gap", 0.3)
     monkeypatch.setattr(outside.osrm, "_free", 0)
@@ -1897,15 +1898,16 @@ def test_a_lookup_that_was_called_off_is_never_sent(service, clock, monkeypatch)
         service.stop("route")
         assert time.monotonic() - before < 0.25, "Stop does not wait for the service"
         assert service.status()["lookup"] is None
+        waiting[-1].join(0.2)
+        assert not waiting[-1].is_alive(), "or it would go on taking a place in the browser"
     began = time.monotonic()
     start(40)
     assert [url[:8] for _, url in asked] == ["1.000000", "1.000000"] and "40.0" in asked[1][1], "the two in between never left"
     assert asked[1][0] - asked[0][0] > 0.25 and time.monotonic() - began < 1, "and they cost the next one no time"
-    assert moving_now(service) == "route" and outcome.count("skipped") == 2
+    assert moving_now(service) == "route" and outcome.count("skipped") == 3
     answers.set()
-    for each in waiting:
-        each.join(5)
-    assert outcome.count("skipped") == 3 and near(tuple(service.get_current().values()), (40, 1), 50)
+    time.sleep(0.05)    # the late answer changes nothing
+    assert near(tuple(service.get_current().values()), (40, 1), 50)
 
 
 def test_a_path_along_roads(road_service):
