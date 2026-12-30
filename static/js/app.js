@@ -222,7 +222,6 @@ document.addEventListener("DOMContentLoaded", () => {
     onClick("btn-route-resume", () => command("/api/route/resume"));
     onClick("btn-route-clear", clearRoute);
     onClick("btn-route-add", () => { const { lat, lon } = chosenPlace(); addPoint(lat, lon); });
-    onClick("btn-route-save", saveRoute);
     onClick("btn-gpx-export", exportGPX);
     $("btn-gpx-import").addEventListener("click", () => $("gpx-file").click());
     $("gpx-file").addEventListener("change", () => attempt(importGPX));
@@ -267,6 +266,8 @@ document.addEventListener("DOMContentLoaded", () => {
     setUpForm("save", "btn-save", chosenPlace, savePlace);
     setUpForm("schedule", "btn-schedule-add", schedulePlace, saveSchedule);
     setUpForm("profile", "btn-profile-save", () => { const place = typedPlace(); return isPlace(place) ? place : null; }, saveProfile);
+    setUpForm("route", "btn-route-save", shownRoute, saveRoute, ({ waypoints, distance_km }) =>
+        waypoints.length + " points" + (distance_km ? ", " + distance_km.toFixed(1) + " km" : ""));
     setUpPanels();
     setUpSearch();
     setUpSteering();
@@ -950,14 +951,14 @@ function loadRoutes() {
 }
 
 // ── Forms inside the panels ──────────────────────────────────
-/** A form keeps the place it was opened with, and shows it. Clicks on the map after that are for later. */
-function setUpForm(name, opener, choosePlace, save) {
+/** A form keeps the place or the route it was opened with, and says which. Clicks on the map after that are for later. */
+function setUpForm(name, opener, choose, save, describe = place => place ? written(place) : "No place, only speed and mode") {
     const form = $(name + "-form"), field = $(name + "-name");
-    let place = null, saving = false;
+    let chosen = null, saving = false;
     form.close = () => { form.classList.add("hidden"); $(opener).focus(); };
     onClick(opener, () => {
-        place = choosePlace();
-        $(name + "-place").textContent = place ? written(place) : "No place, only speed and mode";
+        chosen = choose();
+        $(name + "-place").textContent = describe(chosen);
         form.classList.remove("hidden");
         field.value = "";
         field.focus();
@@ -969,7 +970,7 @@ function setUpForm(name, opener, choosePlace, save) {
         if (saving) return;
         saving = true;
         attempt(async () => {
-            try { await save(field.value, place); form.close(); } finally { saving = false; }
+            try { await save(field.value, chosen); form.close(); } finally { saving = false; }
         });
     });
 }
@@ -1124,10 +1125,12 @@ async function showCurrentRoute() {
     } catch (e) { console.warn(e); }
 }
 
-async function saveRoute() {
-    const name = prompt("Name this route:");
-    if (!name?.trim()) return;
-    await post("/api/routes", { name, waypoints: route.points, track: route.track, ...routeSettings(), distance_km: route.distance });
+function shownRoute() {
+    return { waypoints: route.points, track: route.track, ...routeSettings(), distance_km: route.distance };
+}
+
+async function saveRoute(name, shownThen) {
+    await post("/api/routes", { name, ...shownThen });
     toast('Route "' + name.trim() + '" saved');
     loadRoutes();
 }
@@ -1218,6 +1221,10 @@ function setUpSteering() {
     // From here on the keys are for that field. Not "focusin", because Safari sends none when Tab goes to a time.
     document.addEventListener("focus", () => { if (fieldAt(document.activeElement)) letGo(); }, true);
     window.addEventListener("blur", letGo);
+    // A menu or a window of the system takes the keys without a word, and then nobody hears that one is released. Any button
+    // may open one, except the pad and those on the map, which people use while they steer.
+    document.addEventListener("click", e => { if (e.target.closest("button:not(.joy-btn, .map-btn)")) letGo(); }, true);
+    document.addEventListener("contextmenu", letGo, true);
     setInterval(sayStillHeld, STILL_HELD_EVERY);
 }
 

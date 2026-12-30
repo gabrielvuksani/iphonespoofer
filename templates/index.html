@@ -358,6 +358,16 @@
             <span class="hint" style="margin:0;font-weight:600;color:var(--text-secondary)">Route History</span>
             <button id="btn-route-save" class="btn-inline hidden">+ Save</button>
         </div>
+        <!-- Inline route save form -->
+        <form id="route-form" class="inline-form hidden" autocomplete="off">
+            <div class="inline-form-title">SAVE ROUTE</div>
+            <p id="route-place" class="form-place"></p>
+            <input type="text" id="route-name" class="form-input" aria-label="Name of the route" placeholder="Route name..." />
+            <div class="btn-group">
+                <button type="button" id="btn-route-cancel" class="btn btn-ghost">Cancel</button>
+                <button type="submit" class="btn btn-blue">Save</button>
+            </div>
+        </form>
         <div id="route-history-list" class="saved-list"><div class="empty-state">No saved routes</div></div>
         <!-- Inline profile save form -->
         <form id="profile-form" class="inline-form hidden" autocomplete="off">
