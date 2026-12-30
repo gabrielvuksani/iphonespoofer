@@ -47,6 +47,13 @@ def _only_this_app():
         return jsonify({"error": "Forbidden"}), 403
 
 
+@app.after_request
+def _never_inside_another_page(answer):
+    """Or a website could lay its own buttons over this page. Safari before 16.4 does not say who shows it, so it is not refused above."""
+    answer.headers["X-Frame-Options"] = "DENY"
+    return answer
+
+
 @app.errorhandler(Problem)
 def _tell(problem):
     return jsonify({"error": str(problem)}), problem.status

@@ -86,6 +86,15 @@ def test_other_websites_are_refused(client, headers):
     assert client.post("/api/location/clear", headers=headers).status_code == 403
 
 
+@pytest.mark.parametrize("path, headers, status", [
+    ("/", OWN, 200), ("/static/js/app.js", OWN, 200), ("/api/status", OWN, 200), ("/nothing", OWN, 404), ("/", {"Host": "evil.example"}, 403),
+    ("/api/search?q=", OWN, 200),
+])
+def test_no_other_website_can_show_the_app_in_its_own_page(client, path, headers, status):
+    answer = client.get(path, headers=headers)
+    assert answer.status_code == status and answer.headers["X-Frame-Options"] == "DENY"
+
+
 def test_every_address_the_page_calls_exists():
     script = (ROOT / "static/js/app.js").read_text(encoding="utf-8")
     called = {path.rstrip("/") for path in re.findall(r'["`](/api/[^"`?$]*)', script)}
