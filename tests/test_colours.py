@@ -40,29 +40,51 @@ def ratio(a, b):
     return (high + 0.05) / (low + 0.05)
 
 
+PLAIN = {}      # selector -> its own text colour and background, in both themes the same names
+for selector, body in RULES:
+    PLAIN.setdefault(re.sub(r"^body\.light ", "", selector), {}).update({k: v for k, v in body.items() if k in ("color", "background")})
+
+
 def pairs():
     """Each rule with a text colour, on its own background and on that of the same thing at rest."""
-    plain = {}
-    for selector, body in RULES:
-        plain.setdefault(re.sub(r"^body\.light ", "", selector), {}).update({k: v for k, v in body.items() if k in ("color", "background")})
-    for selector, own in plain.items():
-        at_rest = plain.get(re.sub(r"(:hover|:active|\.active|\.highlighted|:not\([^)]*\)+)+$", "", selector), {})
+    for selector, own in PLAIN.items():
+        at_rest = PLAIN.get(re.sub(r"(:hover|:active|\.active|\.highlighted|:not\([^)]*\)+)+$", "", selector), {})
         text, behind = own.get("color", at_rest.get("color")), own.get("background", at_rest.get("background", "none"))
         if text and own and "scrollbar" not in selector:
-            yield selector, text, behind
+            yield selector, text, ("var(--surface)", behind)
+
+
+# What stands on a row that lights up under the pointer or by the arrow keys, and what the row itself lies on.
+ROWS = {
+    ".saved-item": ("var(--surface)", [".saved-name", ".saved-note", ".saved-coords", ".saved-del", ".saved-del:hover"]),
+    ".search-item": (PLAIN["#search-results"]["background"], [".search-item-text"]),
+    ".device-option": (PLAIN["#device-dropdown"]["background"],
+                       [".device-option .mono", ".in-use", ".conn-badge", ".conn-badge.usb", ".conn-badge.wifi"]),
+}
+
+
+def on_rows():
+    """The same for text on such a row. Then three things lie over each other: the panel, the lit row and what is behind the text."""
+    for row, (under, texts) in ROWS.items():
+        for lit in [selector for selector, own in PLAIN.items() if re.fullmatch(re.escape(row) + r"(:\w+|\.\w+)", selector) and "background" in own]:
+            for text in texts:
+                own = PLAIN[text]
+                yield f"{text} on {lit}", own.get("color", "var(--text)"), (under, PLAIN[lit]["background"], own.get("background", "none"))
 
 
 @pytest.mark.parametrize("theme", THEMES)
-def test_every_text_can_be_read_on_what_is_behind_it(theme):
+@pytest.mark.parametrize("which, least", [(pairs, 150), (on_rows, 24)])
+def test_every_text_can_be_read_on_what_is_behind_it(theme, which, least):
     weak, seen = [], 0
-    for selector, text, behind in pairs():
+    for name, text, (under, *fills) in which():
         for the_map in (BLACK, WHITE):
-            panel = over(colours("var(--surface)", theme)[0], the_map)
-            for fill in colours(behind, theme) or [(0, 0, 0, 0)]:
-                back = over(fill, panel)
+            backs = [over(colours(under, theme)[0], the_map)]
+            for fill in fills:      # a gradient makes more than one of each
+                backs = [over(colour, back) for back in backs for colour in colours(fill, theme) or [(0, 0, 0, 0)]]
+            for back in backs:
                 for colour in colours(text, theme):
                     seen += 1
                     if ratio(over(colour, back), back) < 4.5:
-                        weak.append(f"{selector}: {ratio(over(colour, back), back):.2f}")
-    assert seen > 150, "too few pairs found, so this test is checking nothing"
+                        weak.append(f"{name}: {ratio(over(colour, back), back):.2f}")
+    assert seen >= least, "too few pairs found, so this test is checking nothing"
     assert weak == []
