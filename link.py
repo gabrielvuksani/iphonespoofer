@@ -1,7 +1,10 @@
 """What the app knows about its connection to the phone, and what the page says about it."""
 
 import threading
+from contextlib import contextmanager
 from typing import NamedTuple
+
+from errors import PhoneError, Problem, TunnelError
 
 
 class State(NamedTuple):
@@ -11,10 +14,18 @@ class State(NamedTuple):
     phone: dict | None = None   # what is known about it, for as long as this connection is in use
     message: str | None = None  # until the state is another one, or someone closes it
     id: int | None = None       # of the message
+    attempts: int = 0           # to connect a phone that are under way, by a person or by the app itself
+
+    @property
+    def connecting(self):
+        return self.attempts > 0 or self.stage == "again"
 
     @property
     def notices(self):
-        return [{"id": self.id, "text": self.message, "type": "error"}] if self.message else []
+        """While anyone connects, nothing says to press Connect or why it did not work before. If that changes nothing, it
+        is there again afterwards."""
+        is_old = self.attempts and self.stage != "again"
+        return [{"id": self.id, "text": self.message, "type": "error"}] if self.message and not is_old else []
 
 
 def _again(phone=None):
@@ -35,13 +46,39 @@ class Link:
         self._ids = ids
         self._lock = threading.Lock()   # nobody waits for anything while holding it
         self._closed = False
+        self._newest = None             # the attempt that began last
 
-    def _change(self, new):
+    def _change(self, new, attempts=0):
         with self._lock:
             state = State() if self._closed else new(self.now)
             is_same = state.message == self.now.message
-            self.now = state._replace(id=self.now.id if is_same else next(self._ids))
+            self.now = state._replace(id=self.now.id if is_same else next(self._ids), attempts=self.now.attempts + attempts)
             return self.now
+
+    @contextmanager
+    def attempt(self, by_itself=False):
+        """Someone connects a phone, from the press until it is over, whatever that has to wait for. When the app does it by
+        itself nobody waits for an answer, so the state says why it failed. But not to someone who has pressed Connect since."""
+        self._newest = mine = object()
+        self._change(lambda now: now, attempts=1)
+        error = None
+        try:
+            yield
+        except Problem as e:
+            if not by_itself:
+                raise
+            print(f"[*] Not connected: {e}")
+            error = e
+        finally:
+            self._change(lambda now: self._after(now, error, self._newest is mine), attempts=-1)
+
+    @staticmethod
+    def _after(now, error, is_newest):
+        if not error or now.phone:      # then someone else has connected one since
+            return now
+        if isinstance(error, (TunnelError, PhoneError)):
+            return State("lost" if now.stage == "lost" else "none", message=str(error) if is_newest else None)
+        return _gave_up() if now.stage == "again" else now      # that no phone is there is no trouble by itself
 
     def connected(self, phone):
         self._change(lambda now: State("connected", phone))
@@ -62,17 +99,6 @@ class Link:
             return _again() if now.stage == "gave up" and tries_again else now
 
         return self._change(new).stage == "connected"
-
-    def failed(self, why):
-        """The app tried to connect by itself. It gives a reason when the person can do something about it."""
-        def new(now):
-            if now.phone:       # someone else has connected one since
-                return now
-            if why:
-                return State("lost" if now.stage == "lost" else "none", message=why)
-            return _gave_up() if now.stage == "again" else now
-
-        self._change(new)
 
     def drop(self):
         """Someone connects a phone. The answer to that says how it ended, so nothing is left to say here."""

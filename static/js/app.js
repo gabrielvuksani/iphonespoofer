@@ -284,12 +284,12 @@ function render(state) {
 }
 
 function renderPhone(phone) {
-    const type = phone.connected ? phone.connection_type || "Connected" : "";
-    $("device-dot").classList.toggle("connected", phone.connected);
-    $("device-label").textContent = phone.connected ? phone.name : phone.connecting ? "Connecting..." : "No device";
+    const type = phone.connected ? phone.connection_type || "Connected" : "", settled = phone.connected && !phone.connecting;
+    $("device-dot").classList.toggle("connected", settled);
+    $("device-label").textContent = phone.connecting ? "Connecting..." : phone.connected ? phone.name : "No device";
     $("dev-conn").textContent = $("status-conn-text").textContent = type;
     $("dev-conn").className = "conn-badge " + type.toLowerCase();
-    show("dev-conn", phone.connected);
+    show("dev-conn", settled);
     show("status-connection", phone.connected);
     show("device-info-compact", phone.connected);
     show("setup-guide", !phone.connected);
@@ -297,7 +297,16 @@ function renderPhone(phone) {
     $("dev-model").textContent = phone.model || "";
     $("dev-udid").textContent = phone.udid ? shortId(phone.udid) : "";
     $("dev-udid").title = phone.udid || "";
-    if (!switching) tellConnection(phone);
+    if (switching) return;
+    if (phone.connecting) forgetFailure();
+    tellConnection(phone);
+}
+
+/** Why it did not work before is no help while anyone connects. */
+function forgetFailure() {
+    const line = $("connect-status");
+    document.querySelectorAll(".toast:not([data-notice])").forEach(el => { if (el.textContent === line.textContent) el.remove(); });
+    line.textContent = "";
 }
 
 /** Say when an iPhone comes or goes. A switch is one message, with what it stopped, or why it failed. It is no disconnect,
@@ -351,10 +360,13 @@ async function connect(wifi, udid = null) {
     const buttons = [$("btn-connect"), $("btn-connect-wifi")];
     buttons.forEach(b => { b.disabled = true; });
     buttons[wifi ? 1 : 0].classList.add("btn-loading");
+    forgetFailure();
     $("connect-status").textContent = wifi ? "Looking for your iPhone on WiFi..." : "Looking for your iPhone...";
     switching = true;
     try {
-        const phone = await command("/api/device/connect", { wifi, udid });
+        const answer = command("/api/device/connect", { wifi, udid });
+        refresh(); // it can take a while, and the status says so
+        const phone = await answer;
         told = null; // also when it is the same one again
         tellConnection(phone, phone.stopped);
     } catch (e) {

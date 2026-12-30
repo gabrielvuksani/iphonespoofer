@@ -235,8 +235,9 @@ STOPPED_ANSWERING = "The iPhone stopped answering. The app is connecting to it a
 
 
 def state(link):
+    """What the badge shows. While anyone connects it says so, also when an iPhone works."""
     info = link.info()
-    return next((key for key in ("connected", "connecting", "lost") if info[key]), None)
+    return next((key for key in ("connecting", "connected", "lost") if info[key]), None)
 
 
 def test_a_phone_that_stopped_answering_does_not_count_as_connected(link, clock):
@@ -346,20 +347,87 @@ def test_a_miss_that_comes_too_late_promises_nothing(link, clock, is_silent):
     assert "so the wander stopped" in said(link)[0] and said(link)[1:] == ([GAVE_UP] if is_silent else [])
 
 
-def test_a_first_attempt_that_failed_says_nothing_once_another_one_worked(link, monkeypatch):
-    """Someone pressed Connect just as the attempt of the start had failed."""
+class ThenOnce:
+    """A lock. Right after it is let go of for the first time, this happens."""
+
+    def __init__(self, lock, act):
+        self.acquire, self.release, self._act = lock.acquire, lock.release, act
+
+    def __enter__(self):
+        self.acquire()
+
+    def __exit__(self, *about):
+        self.release()
+        act, self._act = self._act, lambda: None
+        act()
+
+
+@pytest.mark.parametrize("press", ["worked", "failed", "waits"])
+def test_a_first_attempt_that_failed_says_nothing_over_a_press_that_came_later(link, monkeypatch, press):
+    """Someone pressed Connect just as the attempt of the start had failed. The answer to that says how it ended."""
     monkeypatch.setattr(link._closed, "wait", lambda seconds: True)
-    link.refuse, real = {USB["address"]}, link._tell
+    prompt, accepted, pressed = threading.Event(), threading.Event(), threading.Thread(target=link.connect)
+    link.refuse, link.seen = {USB["address"]}, {"mine": [USB]}
 
-    def tell(problem):
+    def connect():
         link.refuse = set()
-        link.connect()
-        real(problem)
+        if press == "worked":
+            link.connect()
+        elif press == "failed":
+            link.seen = {}
+            with pytest.raises(NoPhone):
+                link.connect(retries=1)
+        else:
+            monkeypatch.setattr(tunnel_service, "ensure_tunnel", lambda: (prompt.set(), accepted.wait(5)))
+            pressed.start()
+            assert prompt.wait(5)
 
-    monkeypatch.setattr(link, "_tell", tell)
-    link.seen = {"mine": [USB]}
+    link._lock = ThenOnce(link._lock, connect)
     link._watch()
-    assert state(link) == "connected" and said(link) == []
+    assert said(link) == [] and state(link) == {"worked": "connected", "failed": None, "waits": "connecting"}[press]
+    if press == "waits":
+        accepted.set()
+        pressed.join(5)
+        assert said(link) == [] and state(link) == "connected"
+
+
+def test_a_prompt_that_is_refused_is_said_once(link, monkeypatch):
+    """Someone pressed Connect while the prompt of the start was open, so both share it. The answer to the press says why."""
+    monkeypatch.setattr(link._closed, "wait", lambda seconds: True)
+    asked = []
+
+    def refused():
+        asked.append(1)
+        if len(asked) == 1:
+            with pytest.raises(TunnelError):
+                link.connect()
+        raise TunnelError("The admin prompt was not accepted.")
+
+    monkeypatch.setattr(tunnel_service, "ensure_tunnel", refused)
+    link._watch()
+    assert len(asked) == 2 and said(link) == [] and state(link) is None
+
+
+def test_the_app_says_that_it_connects_while_it_does_so_by_itself(link):
+    """Not that there is no iPhone, and not why it did not work before."""
+    link.connect(udid="mine")
+    link.seen, link.refuse = {}, {USB["address"]}
+    link.check()
+    link.seen = {"mine": [USB]}
+    link.check()
+    assert state(link) == "lost" and "Developer Mode" in said(link)[0]
+    link.seen = {}
+    link.check()
+    link.seen, seen, real = {"mine": [USB]}, [], link.devices._init_connection
+
+    async def connect(address, port):
+        seen.append((state(link), said(link)))
+        await real(address, port)
+
+    link.devices._init_connection = connect
+    link.check()
+    assert seen == [("connecting", [])], "while it tries"
+    assert state(link) == "lost" and "Developer Mode" in said(link)[0], "and refused again it says so again"
 
 
 def test_a_silent_phone_that_answers_a_command_counts_as_connected_again(link, clock):

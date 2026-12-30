@@ -1,8 +1,9 @@
 """What the page says about the connection, whatever the iPhone does.
 
 Random runs over the real connection: an iPhone goes silent, answers again, is unplugged, refuses or is switched, the list
-of iPhones cannot be read, and people go on giving commands. Two rules hold after every step. "The app is connecting to it
-again" shows exactly while it is going to, or does. And trying again never makes that later than doing nothing.
+of iPhones cannot be read, and people go on giving commands. Three rules hold after every step. "The app is connecting to it
+again" shows exactly while it is going to, or does. While anyone connects, a person or the app by itself, the badge says so,
+and no message says to press Connect or why an older attempt failed. And trying again never makes it later than doing nothing.
 
 Only what the page is told counts here. When the app has to try, and how that ends, is worked out from the script.
 """
@@ -25,7 +26,8 @@ AGAIN = "The iPhone stopped answering. The app is connecting to it again."
 GAVE_UP = "The iPhone stopped answering. Check the connection and press Connect."
 REFUSED = "The iPhone was found but did not connect. Unlock it, check that Developer Mode is on, and press Connect."
 DEAF = "The iPhone did not answer. Unlock it, check the connection, and press Connect."
-ABOUT_THE_CONNECTION = (AGAIN, GAVE_UP, REFUSED, DEAF)
+NO_ADMIN = "The app needs admin rights to reach the iPhone. Press Connect and accept the prompt."
+ABOUT_THE_CONNECTION = (AGAIN, GAVE_UP, REFUSED, DEAF, NO_ADMIN)
 HOME, CLOSE_BY, PARIS = (40.0, -74.0), (40.0001, -74.0), (48.8584, 2.2945)
 LINE = [{"lat": 40.0, "lng": -74.0}, {"lat": 41.0, "lng": -74.0}]
 
@@ -58,6 +60,37 @@ class Wire:
         self.missed, self.allowed = 0, location_service.HOLD_MISSES_ALLOWED
 
 
+class Press:
+    """Someone pressed Connect or picked an iPhone, and the admin prompt waits for an answer."""
+
+    def __init__(self, world, udid):
+        self.udid, self.error, self._accepted = udid, None, False
+        self._waits, self._answer = threading.Event(), threading.Event()
+        self._thread = threading.Thread(target=self._run, args=(world,), daemon=True)
+        self._thread.press = self
+        self._thread.start()
+        assert self._waits.wait(5)
+
+    def _run(self, world):
+        try:
+            world.link.connect(udid=self.udid, retries=1)
+        except Problem as e:
+            self.error = e
+
+    def prompt(self):
+        self._waits.set()
+        self._answer.wait(30)
+        if not self._accepted:
+            raise TunnelError(NO_ADMIN)
+
+    def answer(self, accepted):
+        """And until this press is over."""
+        self._accepted = accepted
+        self._answer.set()
+        self._thread.join(5)
+        assert not self._thread.is_alive()
+
+
 class World:
     """The real app, with a stand-in for all it can reach. Beside it stands what the page has to say."""
 
@@ -82,6 +115,7 @@ class World:
         self.tries, self.tried_at = 0, None
         self.during = None      # what the page was told while the app looked and connected
         self.meanwhile = lambda: None   # what people do while the app waits for an answer
+        self.presses = []       # those that wait for the prompt
         self.next_look = self.clock.time + LOOK_EVERY
         # What has to come out
         self.stage, self.message = "none", None
@@ -93,8 +127,12 @@ class World:
     # ── What the app reaches ───────────────────────────────
 
     def _ensure_tunnel(self):
-        if self.no_admin:
-            raise TunnelError("The app needs admin rights to reach the iPhone. Press Connect and accept the prompt.")
+        self.note()
+        press = getattr(threading.current_thread(), "press", None)
+        if press:
+            press.prompt()
+        elif self.no_admin:
+            raise TunnelError(NO_ADMIN)
 
     def _list(self, timeout=3):
         is_for_connecting = timeout == 5
@@ -121,14 +159,17 @@ class World:
         status = self.status()
         phone, said = status["phone"], [n["text"] for n in status["notices"] if n["text"] in ABOUT_THE_CONNECTION]
         assert len(said) < 2, f"two messages about one thing: {said}"
-        badge = "connected" if phone["connected"] else "connecting" if phone["connecting"] else "lost" if phone["lost"] else "no device"
+        badge = "connecting" if phone["connecting"] else "connected" if phone["connected"] else "lost" if phone["lost"] else "no device"
         return badge, said[0] if said else None
 
     def note(self):
         if self.during is not None:
             self.during.append(self.shown())
 
-    def expected(self):
+    def expected(self, connects=False):
+        """While anyone connects, only the one message that says so too."""
+        if connects or self.presses:
+            return "connecting", self.message if self.stage == "again" else None
         return {"connected": "connected", "again": "connecting", "lost": "lost"}.get(self.stage, "no device"), self.message
 
     def becomes(self, stage, message=None):
@@ -141,7 +182,7 @@ class World:
             if not self.wire.missed:
                 self.becomes("connected")
                 self.wants_reset = False
-            elif self.stage == "connected" and shown[0] == "connecting":
+            elif self.stage == "connected" and shown == ("connecting", AGAIN):
                 nothing_held = self.wants_reset or self.status()["location"] is None
                 assert nothing_held or self.wire.missed >= self.wire.allowed, "it may miss more than that"
                 self.becomes("again", AGAIN)
@@ -168,7 +209,7 @@ class World:
         if here and (self.using or self.was_away):
             if was_silent and self.stage != "again":
                 self.becomes("again", AGAIN)
-            assert set(during) == {self.expected()}, "while it was at it"
+            assert set(during) == {self.expected(connects=True)}, "while it was at it"
             self._tried(was_silent)
         else:
             if self.stage == "again":
@@ -190,14 +231,32 @@ class World:
 
     def connect(self, udid):
         """Someone presses Connect, or picks an iPhone. The answer says how that ended, so the page does not."""
-        tries = self.tries
-        try:
-            self.link.connect(udid=udid, retries=1)
-            worked = True
-        except Problem as e:
-            worked = False
-            assert isinstance(e, TunnelError) == self.no_admin
-        if self.no_admin or udid is None and self.stage == "connected":     # it did not get that far, or did not have to
+        def act():
+            try:
+                self.link.connect(udid=udid, retries=1)
+            except Problem as e:
+                return e
+
+        self._connected(udid, act, self.no_admin)
+
+    def press(self, udid):
+        """The same, but the prompt waits for an answer, and until then anything can happen."""
+        if len(self.presses) < 4:
+            self.presses.append(Press(self, udid))
+        self.compare()
+
+    def answer(self, n, accepted=True):
+        """The prompt is accepted, and of all that wait for it this press goes first. A lock is not fair, so it can be any."""
+        if self.presses:
+            press = self.presses.pop(n)
+            self._connected(press.udid, lambda: press.answer(accepted) or press.error, not accepted)
+
+    def _connected(self, udid, act, no_admin):
+        tries, self.during, before = self.tries, [], self.expected(connects=True)
+        error = act()
+        during, self.during, worked = self.during, None, error is None
+        assert isinstance(error, TunnelError) == no_admin
+        if no_admin or udid is None and self.stage == "connected":     # it did not get that far, or did not have to
             assert self.tries == tries
         else:
             self.wanted = udid or self.wanted
@@ -206,6 +265,9 @@ class World:
             if worked:
                 self.using = self.wanted, self.listed[self.wanted]
                 self.becomes("connected")
+        while during and during[-1] == self.expected():     # it is over, and the iPhone already holds its place
+            during.pop()
+        assert set(during) <= {before, ("connecting", None)}, "while it was at it"
         self.compare()
 
     def command(self, act):
@@ -239,6 +301,9 @@ class World:
             self.compare()
         assert self.stage == "again"
         self.next_look = self.clock.time + LOOK_EVERY
+
+    def has_missed(self, expected):
+        assert self.stage == "connected" and bool(self.wire.missed) == expected
 
     def close_message(self):
         for notice in self.status()["notices"]:
@@ -274,6 +339,11 @@ HAPPENS = {
     "Connect": lambda w: w.connect(None),
     "picks it again": lambda w: w.connect("mine"),
     "picks another": lambda w: w.connect("yours"),
+    "Connect, and a prompt": lambda w: w.press(None),
+    "picks another, and a prompt": lambda w: w.press("yours"),
+    "accepted, and the first goes on": lambda w: w.answer(0),
+    "accepted, and the last goes on": lambda w: w.answer(-1),
+    "the prompt is refused": lambda w: [w.answer(0, accepted=False) for _ in w.presses[:]],
     "closes the message": lambda w: w.close_message(),
     "opens the menu": lambda w: w.page.get("/api/devices"),
     **{f"{seconds} s": lambda w, seconds=seconds: w.wait(seconds) for seconds in (1, 4, 8, 20)},
@@ -289,23 +359,28 @@ def play(world, script):
             world.compare()
         except AssertionError as e:
             raise AssertionError(f"after {', '.join(script[:n + 1])}: {e}") from e
+    while world.presses:
+        world.answer(0, accepted=False)
 
 
 def random_script(seed):
     dice = random.Random(seed)
     often = ["goes silent"] * 4 + ["answers nothing"] * 2 + ["answers again"] * 2 + ["Warp"] * 3 + ["4 s"] * 4 + ["8 s"] * 3 + ["20 s"] * 4
+    often += ["Connect, and a prompt", "refuses", "unplugged", "plugged in"] * 2
     script = ["Warp home"] if dice.random() < 0.8 else []
     return script + [dice.choice([*HAPPENS, *often]) for _ in range(dice.randint(6, 20))]
 
 
-TO_SILENCE = {"until it is silent": lambda w: w.until_silent()}
+TO_SILENCE = {"until it is silent": lambda w: w.until_silent(), "it missed that": lambda w: w.has_missed(True),
+              "it has answered since": lambda w: w.has_missed(False)}
 SILENT = ["Warp home", "goes silent", "until it is silent"]
 NAMED = {
     "it is connected again": [*SILENT, "4 s"],
     "it answers a Warp after all": [*SILENT, "answers again", "Warp", "8 s"],
     "a Warp fails meanwhile": [*SILENT, "Warp", "1 s", "4 s"],
     "a Warp fails while the list cannot be read": [*SILENT, "no list", "Warp", "4 s", "Warp", "a list", "4 s"],
-    "the place it holds is answered after a Warp that was not": [*SILENT, "no list", "Warp", "answers again", "4 s"],
+    "the place it holds is answered after a Warp that was not": [
+        "Warp home", "goes silent", "Warp", "it missed that", "answers again", "4 s", "it has answered since"],
     "the list cannot be read any more": [*SILENT, "no list", "4 s", "4 s", "8 s", "a list", "4 s"],
     "it is not listed any more": [*SILENT, "unplugged", "8 s", "plugged in", "4 s"],
     "it is plugged in anew": [*SILENT, "plugged in anew", "4 s"],
@@ -325,6 +400,19 @@ NAMED = {
     "a route misses one, and later the place it holds misses more": [
         "Start", "goes silent", "1 s", "answers again", "4 s", "Stop", "goes silent", "8 s", "answers again", "4 s"],
     "a Warp every four seconds": ["Warp home", "goes silent", *["Warp", "4 s"] * 8],
+    "Connect waits for the prompt after the app gave up": [
+        *SILENT, "unplugged", "4 s", "Connect, and a prompt", "4 s", "the prompt is refused", "Connect, and a prompt", "plugged in",
+        "accepted, and the first goes on", "4 s"],
+    "the app gives up while Connect waits for the prompt": [
+        *SILENT, "Connect, and a prompt", "unplugged", "4 s", "the prompt is refused", "4 s"],
+    "the app tries again after a refusal": [
+        *SILENT, "refuses", "4 s", "unplugged", "4 s", "plugged in", "4 s", "unplugged", "4 s", "refuses", "plugged in", "4 s"],
+    "it is gone again before the app has tried again after a refusal": [
+        *SILENT, "refuses", "4 s", "unplugged", "4 s", "goes meanwhile", "plugged in", "4 s"],
+    "a prompt is refused while an iPhone works": ["Start", "picks another, and a prompt", "4 s", "the prompt is refused", "4 s"],
+    "several press at once": [
+        *SILENT, "Connect, and a prompt", "picks another, and a prompt", "Connect, and a prompt", "refuses",
+        "accepted, and the last goes on", "refuses", "accepted, and the last goes on", "4 s", "accepted, and the first goes on"],
 }
 
 
