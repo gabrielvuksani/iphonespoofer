@@ -185,10 +185,10 @@ async function attempt(action) {
     refresh();
 }
 
+/** It goes when it is not true any more, and with the next press on Connect here. */
 function sayWhy(e) {
-    if (e.skipped) return;
-    if (e.onlyWhile) tell(e.message, "error", now => now.is === e.onlyWhile);
-    else toast(e.message, "error");
+    const press = ownPress;
+    if (!e.skipped) tell(e.message, "error", now => e.onlyWhile ? now.is === e.onlyWhile : !ownPress || ownPress === press);
 }
 
 function onClick(id, action) { $(id).addEventListener("click", () => attempt(action)); }
@@ -356,7 +356,7 @@ function renderCooldown(c) {
 // window's own press on Connect waits for or was told. Nothing else writes there. While anyone connects, it says only that.
 let ownPress = null;            // { wifi } while it waits, then also its answer. It is over with the next status, so both are drawn at once
 let toldOf = null;              // the connection that this window has said is there
-let news = [];                  // what it said about the connection, and for how long that is true
+let news = [];                  // what it said about the connection or why something failed, and for how long that is true
 let menuText = "", menuFailed = false; // what the open list of iPhones says while it has no rows, and whether it cannot be read
 
 async function connect(wifi, udid = null) {
@@ -371,7 +371,7 @@ async function connect(wifi, udid = null) {
     refresh();
 }
 
-/** Say something about the connection. It goes as soon as it is not true any more, and is never there twice. */
+/** Say something that is only true for a while. It goes as soon as it is not any more, and is never there twice. */
 function tell(text, type, isTrue, stays = false) {
     news.filter(n => n.text === text).forEach(n => n.el.remove());
     news = [...news.filter(n => n.el.isConnected), { text, isTrue, el: toast(text, type, stays ? () => {} : null) }];
