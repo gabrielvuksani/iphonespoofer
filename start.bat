@@ -48,7 +48,8 @@ if errorlevel 1 (
 )
 
 :: ── Check port ───────────────────────────────────────
-netstat -ano | findstr /c:":8080 " | findstr LISTENING >nul
+:: Asked with Python, because the words of netstat are different in every language of Windows.
+"%VPYTHON%" -c "import socket; socket.create_connection(('127.0.0.1', 8080), 1)" >nul 2>&1
 if not errorlevel 1 (
     echo [!] Port 8080 is already in use. Close the other app and try again.
     pause
