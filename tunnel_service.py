@@ -113,11 +113,11 @@ def ensure_tunnel():
 def _start():
     print("[*] Starting tunnel (admin access required)...")
     if not start_tunneld_with_admin():
-        raise TunnelError("The app needs admin rights to reach the iPhone. Press Connect and accept the prompt.")
+        raise TunnelError("The app needs admin rights to reach the iPhone. Connect again and accept the prompt.")
     give_up = time.monotonic() + START_TIME
     while not is_tunneld_running():
         if time.monotonic() > give_up:
-            raise TunnelError("The connection to the iPhone is slow to start. Wait a moment, then press Connect."
+            raise TunnelError("The connection to the iPhone is slow to start. Wait a moment, then connect again."
                               + ("" if IS_WINDOWS else f" Details are in {MAC_LOG}."))
         time.sleep(0.5)
     print("[+] Tunnel ready")

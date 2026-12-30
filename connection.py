@@ -56,7 +56,7 @@ class Connection:
             self.location.attach(simulator, self.devices.bridge, about["udid"], about)
         except PhoneError as e:
             self._let_go()
-            raise PhoneError("The iPhone did not answer. Unlock it, check the connection, and press Connect.") from e
+            raise PhoneError("The iPhone did not answer. Unlock it, check the connection, and connect again.") from e
 
     def _let_go(self):
         self.location.detach()

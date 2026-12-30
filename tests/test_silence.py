@@ -24,9 +24,9 @@ from errors import PhoneError, Problem, TunnelError
 
 AGAIN = "The iPhone stopped answering. The app is connecting to it again."
 GAVE_UP = "The iPhone stopped answering. Check the connection and press Connect."
-REFUSED = "The iPhone was found but did not connect. Unlock it, check that Developer Mode is on, and press Connect."
-DEAF = "The iPhone did not answer. Unlock it, check the connection, and press Connect."
-NO_ADMIN = "The app needs admin rights to reach the iPhone. Press Connect and accept the prompt."
+REFUSED = "The iPhone was found but did not connect. Unlock it, check that Developer Mode is on, and connect again."
+DEAF = "The iPhone did not answer. Unlock it, check the connection, and connect again."
+NO_ADMIN = "The app needs admin rights to reach the iPhone. Connect again and accept the prompt."
 ABOUT_THE_CONNECTION = (AGAIN, GAVE_UP, REFUSED, DEAF, NO_ADMIN)
 HOME, CLOSE_BY, PARIS = (40.0, -74.0), (40.0001, -74.0), (48.8584, 2.2945)
 LINE = [{"lat": 40.0, "lng": -74.0}, {"lat": 41.0, "lng": -74.0}]

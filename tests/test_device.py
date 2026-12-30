@@ -697,7 +697,7 @@ def test_a_phone_that_is_being_connected_is_not_there_yet(link, monkeypatch, tak
     before = [list(said) for _, said in given]
     told = go_on()
     assert before == [[StillConnecting]] * len(STARTED)
-    assert told == ([] if takes_it else ["The iPhone did not answer. Unlock it, check the connection, and press Connect."])
+    assert told == ([] if takes_it else ["The iPhone did not answer. Unlock it, check the connection, and connect again."])
     assert link.info()["connected"] == takes_it and link.location.status()["moving"] is None
     if takes_it:
         link.location.start_route(ROUTE, 5, track=True)
@@ -778,7 +778,7 @@ def test_a_phone_that_stays_quiet_says_what_to_press(link, clock, monkeypatch):
     for _ in range(4):
         link.check()
     assert link.tries == 2 and not link.info()["connected"]
-    assert len(said(link)) == 1 and "press Connect" in said(link)[0] and "try again" not in said(link)[0]
+    assert len(said(link)) == 1 and "connect again" in said(link)[0] and "try again" not in said(link)[0]
 
 
 def test_a_phone_that_will_not_take_its_place_back_is_not_connected(link, monkeypatch):

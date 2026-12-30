@@ -176,7 +176,7 @@ class DeviceManager:
         except Exception as e:
             print(f"[!] Could not connect: {e!r}")
             self.disconnect()
-            raise PhoneError("The iPhone was found but did not connect. Unlock it, check that Developer Mode is on, and press Connect.") from e
+            raise PhoneError("The iPhone was found but did not connect. Unlock it, check that Developer Mode is on, and connect again.") from e
         simulator, about = self.simulator, self._about
         self.tunnel = tunnel
         self.wanted = tunnel["udid"]
