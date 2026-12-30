@@ -302,7 +302,7 @@ def test_nothing_more_is_sent_while_a_connection_ends(service, bridge, clock):
     sent = len(slow.sent)
     ending = threading.Thread(target=service.detach)
     ending.start()
-    while service._since != float("inf"):
+    while service._connection:
         time.sleep(0.001)
     clock.time += 60        # so the next step is due the moment this one is over
     answer.set()
@@ -344,12 +344,13 @@ def test_nothing_begins_on_a_connection_that_did_not_take_the_place_back(service
 
 def test_a_pause_belongs_to_its_connection_too(service, bridge, clock):
     """It would hold a route that was started after it."""
-    service.start_route(STREET, 5)
-    order = location_service.Order()
+    shown = service.status()["connection"]
     service.detach()
     service.attach(Phone(), bridge, "mine")
+    service.start_route(STREET, 5)
     with pytest.raises(ConnectionEnded):
-        service.pause_route(True, phone="mine", order=order)
+        service.pause_route(True, phone="mine", connection=shown)
+    assert not service.status()["route"]["paused"]
 
 
 def test_a_reset_without_the_phone_is_kept_for_its_return(service, bridge, clock):

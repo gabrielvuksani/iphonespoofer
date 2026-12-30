@@ -82,6 +82,12 @@ def _phone(data):
     return phone if isinstance(phone, str) else ""
 
 
+def _connection(data):
+    """The connection the page showed, as a number. Showing none is no permission either."""
+    connection = data.get("connection")
+    return connection if type(connection) is int else 0
+
+
 def _order(data):
     """When this command was given. The page numbers its commands, so a later one can be told from one that only came later."""
     if isinstance(data.get("page"), str) and type(data.get("turn")) is int:
@@ -90,7 +96,12 @@ def _order(data):
 
 
 def _given(data):
+    """All that a Stop or a Reset goes by: a Stop ends what was given before it, and a Reset waits for its phone."""
     return {"phone": _phone(data), "order": _order(data)}
+
+
+def _given_here(data):
+    return {**_given(data), "connection": _connection(data)}
 
 
 def _mode(value):
@@ -160,7 +171,7 @@ def api_default_location():
 def api_set_location():
     data = _body()
     place = _place(data)
-    connection.location.set_location(place["lat"], place["lon"], **_given(data))
+    connection.location.set_location(place["lat"], place["lon"], **_given_here(data))
     try:
         storage.history.save({**place, "ts": time.time()}, first=True, limit=100)
     except StorageError as e:
@@ -172,7 +183,7 @@ def api_set_location():
 @app.route("/api/location/undo", methods=["POST"])
 def api_undo():
     data = _body()
-    connection.location.undo(**_place(data), **_given(data))
+    connection.location.undo(**_place(data), **_given_here(data))
     return jsonify({})
 
 
@@ -187,7 +198,7 @@ def api_clear_location():
 @app.route("/api/joystick/move", methods=["POST"])
 def api_joystick_move():
     data = _body()
-    connection.location.start_joystick(data.get("direction"), data.get("speed"), press=data.get("press"), **_given(data))
+    connection.location.start_joystick(data.get("direction"), data.get("speed"), press=data.get("press"), **_given_here(data))
     return jsonify({})
 
 
@@ -255,7 +266,7 @@ def api_route_start():
     data = _body()
     return jsonify(connection.location.start_route(
         data.get("waypoints"), data.get("speed"), mode=data.get("mode", "once"),
-        vary_speed=bool(data.get("randomize_speed")), track=bool(data.get("track")), **_given(data),
+        vary_speed=bool(data.get("randomize_speed")), track=bool(data.get("track")), **_given_here(data),
     ))
 
 
@@ -267,13 +278,13 @@ def api_route_stop():
 
 @app.route("/api/route/pause", methods=["POST"])
 def api_route_pause():
-    connection.location.pause_route(True, **_given(_body()))
+    connection.location.pause_route(True, **_given_here(_body()))
     return jsonify({})
 
 
 @app.route("/api/route/resume", methods=["POST"])
 def api_route_resume():
-    connection.location.pause_route(False, **_given(_body()))
+    connection.location.pause_route(False, **_given_here(_body()))
     return jsonify({})
 
 
@@ -290,7 +301,7 @@ def api_route_circular():
 @app.route("/api/wander/start", methods=["POST"])
 def api_wander_start():
     data = _body()
-    connection.location.start_wander(data.get("lat"), data.get("lon"), data.get("radius"), data.get("speed"), **_given(data))
+    connection.location.start_wander(data.get("lat"), data.get("lon"), data.get("radius"), data.get("speed"), **_given_here(data))
     return jsonify({})
 
 

@@ -28,15 +28,16 @@ OWN = {"Host": "127.0.0.1:8080"}
 
 
 class Page(FlaskClient):
-    """Like the page, it says with everything it sends which phone it shows."""
+    """Like the page, it says with everything it sends which phone it shows, and over which connection."""
 
     shows = None
 
     def post(self, address, json=None, **more):
+        here = {"phone": self.shows, "connection": app.connection.location.status()["connection"]}
         if isinstance(json, dict) and not address.startswith("/api/schedules"):
-            json = {"phone": self.shows, **json}
+            json = {**here, **json}
         elif json is None and not more:
-            json = {"phone": self.shows}
+            json = here
         return super().post(address, json=json, **more)
 
 
@@ -442,7 +443,7 @@ def test_a_schedule_whose_connection_ends_first_says_so(connected, in_use, monke
     monkeypatch.setattr(location, "_arrive", switch_first)
     run_schedules(MONDAY_8)
     assert yours.sent == [] and len(notices(connected)) == 1
-    assert notices(connected)[0].startswith('The schedule "Work" did not run. The connection to the iPhone ended first')
+    assert notices(connected)[0].startswith('The schedule "Work" did not run. The connection to the iPhone is not the same any more')
 
 
 @pytest.mark.parametrize("made", ["for any iPhone", "by an older version"])

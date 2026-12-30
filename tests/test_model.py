@@ -10,10 +10,10 @@ the script says so, and time stands still, so places do not drift and routes do 
 With two windows a late message can make their order go round in a circle. Then its place in line decides: it goes
 right before the first one there that was given after it.
 
-A command belongs to the connection that was there when its message reached the app. What has not begun when that one
-ends, ends with it, whichever iPhone comes next. When there was none it is for none, and an iPhone is only there once it
-has its place back. Only a Reset waits for its iPhone. Whoever ends the connection names the starts it called off, so
-those stay silent, and every other command says so itself.
+A command belongs to the connection that its window showed when it was pressed, however long its message takes. What has
+not begun when that one ends, ends with it, whichever iPhone comes next. When the window showed none it is for none, and an
+iPhone is only there once it has its place back. Only a Reset waits for its iPhone. Whoever ends the connection names the
+starts it called off, so those stay silent, and every other command says so itself.
 """
 
 import random
@@ -32,21 +32,22 @@ REPLACED_BY = {"route": MOVERS, **dict.fromkeys(("place", "reset", "undo", "wand
 DONE, NOT_NOW, SKIPPED, SKIPPED_AND_TOLD, OTHER_PHONE, FAILED, NO_PHONE = 200, 400, 409, 410, 412, 502, 503
 CHANGED = SKIPPED_AND_TOLD      # Undo would go somewhere else than it said
 ENDED = "ended with its connection"
+NONE_SHOWN = 0      # what the app makes of a command from a window that showed no connection
 PHONES = ("mine", "yours")
 
 
 class Command:
     """What a person did in one window. The window numbers it at once, and its message can arrive much later."""
 
-    def __init__(self, page, turn, kind, where=None, press=None, stops=None, roads=False, phone="mine"):
+    def __init__(self, page, turn, kind, where=None, press=None, stops=None, roads=False):
         self.page, self.turn, self.kind = page, turn, kind
-        self.phone = phone      # the one the window showed
+        self.phone = "mine"     # the one the window showed when it was pressed
+        self.connection = None  # and over which connection, if there was one
         self.where = where      # a place, the middle of a circle, the start of a route, or what the label of Undo said
         self.press = press      # which press of a key this is, or lets go of
         self.stops = stops      # for a Stop: what kind
         self.roads = roads      # a route whose roads are looked up first
         self.arrived = None
-        self.known_as = None    # which connection there was then, or which time without one
         self.answer = None
 
     def is_after(self, other):
@@ -75,7 +76,8 @@ class Model:
         self.target, self.known = "mine", {}    # the phone in use, and what the app knows about the other one
         self.connections = 1
         self.connected = True
-        self.times = 0          # one more whenever a connection begins or ends
+        self.there = 1          # the connection that takes commands, if any. None as soon as it begins to end
+        self.shows = dict.fromkeys((1, 2), ("mine", 1))     # what each window was told last
         self.leaving = None     # what the end of this one called off, while the phone still answers the last command
         self.told = []          # what the end of each one named
         self.notices = set()    # and what the person was told about it, when nobody had asked for that
@@ -94,9 +96,16 @@ class Model:
 
     # ── What can happen ────────────────────────────────────
 
+    def look(self, page):
+        """This window asks for the status. Until the next time it goes on showing that, whatever happens."""
+        self.shows[page] = self.target, self.there
+
+    def press(self, command):
+        command.phone, command.connection = self.shows[command.page]
+
     def arrive(self, command):
         self.arrivals += 1
-        command.arrived, command.known_as = self.arrivals, self.times
+        command.arrived = self.arrivals
 
     def read(self, command):
         if command.stops:
@@ -139,6 +148,7 @@ class Model:
     def lose(self, on_purpose):
         """The cable is pulled, or someone picks an iPhone, also the same one. Nothing begins any more. The phone still
         gets to answer the last command, and until then a key can be let go."""
+        self.there = None
         self.leaving, self.on_purpose = [c for c in self._pending() if c.kind == "route"], on_purpose
         for c in self.leaving:
             self._skip(c)
@@ -171,7 +181,7 @@ class Model:
 
     def _is_there(self):
         self.connected = True
-        self.times += 1
+        self.there = self.connections
 
     def _is_gone(self):
         """Over at last. Gives back what that ended."""
@@ -183,7 +193,6 @@ class Model:
         if ended and not self.on_purpose:
             self.notices.add(f"The connection to the iPhone was interrupted, so the {ended} stopped.")
         self.moving, self.leaving, self.connected = None, None, False
-        self.times += 1
         self.log.append(("gone",))
         return ended
 
@@ -207,12 +216,12 @@ class Model:
             return SKIPPED
         if command.phone != self.target:
             return OTHER_PHONE
-        if command.kind != "reset" and (self.leaving is not None or command.known_as < self.times):
+        if command.kind != "reset" and command.connection != self.there:
             return ENDED
         if is_late:
             self._has_turn(command)
             return SKIPPED_AND_TOLD
-        return NO_PHONE if not self.connected and command.kind != "reset" else None
+        return NO_PHONE if self.there is None and command.kind != "reset" else None
 
     def _has_turn(self, command):
         self.had_turn.append(command)
@@ -354,6 +363,9 @@ class Stage:
         self.connections = 1
         self.service = location_service.LocationService(StillClock)
         self.service.attach(Phone("mine", 1), self, "mine")
+        self.shows, self.given_for = {}, {}
+        for page in (1, 2):
+            self.look(page)
         self.service._lock = Watched(self.service._lock, self)
         monkeypatch.setattr(location_service, "find_roads", lambda points, called_off: self._wait_for("roads", points))
 
@@ -397,6 +409,13 @@ class Stage:
             assert self._changed.wait_for(is_settled, self.PATIENCE), f"stuck: {sorted(self._where.values())}"
 
     # What can happen
+    def look(self, page):
+        status = self.service.status()
+        self.shows[page] = {"phone": status["target"], "connection": status["connection"] or NONE_SHOWN}
+
+    def press(self, command):
+        self.given_for[command] = self.shows[command.page]
+
     def arrive(self, command):
         command.order = location_service.Order()
         command.order.page, command.order.turn = command.page, command.turn
@@ -405,7 +424,11 @@ class Stage:
         self._begin(command, lambda: self._obey(command))
 
     def lose(self, on_purpose):
-        self._begin(object(), lambda: self.told.append(self.service.detach(on_purpose)))
+        def let_go():
+            self.service.link.drop() if on_purpose else self.service.link.looked(False, False)
+            self.told.append(self.service.detach(on_purpose))
+
+        self._begin(object(), let_go)
 
     def connect(self, phone):
         self.connections += 1
@@ -440,7 +463,9 @@ class Stage:
         self._reply(asked[0], well)
 
     def _obey(self, command):
-        s, given = self.service, {"phone": command.phone, "order": command.order}
+        s, given = self.service, {**self.given_for[command], "order": command.order}
+        if command.stops or command.kind == "reset":    # these go by the iPhone alone
+            del given["connection"]
         try:
             if command.stops:
                 s.stop(command.stops, press=command.press, **given)
@@ -540,8 +565,13 @@ class Always(dict):
         return True
 
 
+def pressed(command):
+    """In a window that shows what is true at that moment."""
+    return [("look", command.page), ("press", command)]
+
+
 def sent(*commands):
-    return [event for command in commands for event in (("arrive", command), ("read", command))]
+    return [event for command in commands for event in (*pressed(command), ("arrive", command), ("read", command))]
 
 
 def ending(model):
@@ -562,9 +592,9 @@ def told(script):
 
 def random_script(seed):
     """Two windows. Most messages arrive at once, some late, and some are read long after they arrived. In every second
-    script the connection ends now and then, and the same iPhone or the other one comes next."""
+    script the connection ends now and then, and the same iPhone or the other one comes next. A window can still show the
+    connection from before."""
     dice, model, script = random.Random(seed), Model(), []
-    shows = {1: "mine", 2: "mine"}      # a window can still show the iPhone from before
     turns, presses, held = {1: 0, 2: 0}, {1: 0, 2: 0}, {1: None, 2: None}
     on_its_way, being_read = [], []
 
@@ -576,7 +606,7 @@ def random_script(seed):
         page = dice.choice((1, 1, 1, 2))
         turns[page] += 1
         if dice.random() < 0.9:
-            shows[page] = model.target
+            happens("look", page)
         kind = dice.choice(["place", "place", "reset", "reset", "wander", "joystick", "joystick", "joystick", "route", "route", "route", "stop", "stop"]
                            + ["undo"] * (4 if model.undo else 1))
         about = {}
@@ -595,9 +625,11 @@ def random_script(seed):
             about = {"where": model.undo if model.undo and dice.random() < 0.8 else dice.choice(PLACES)}
         elif kind in ("place", "wander", "route"):
             about = {"where": dice.choice(PLACES), "roads": kind == "route" and dice.random() < 0.7}
-        return Command(page, turns[page], kind, phone=shows[page], **about)
+        happens("press", command := Command(page, turns[page], kind, **about))
+        return command
 
-    happens("arrive", first := Command(1, 0, "place", PLACES[0]))
+    happens("press", first := Command(1, 0, "place", PLACES[0]))
+    happens("arrive", first)
     happens("read", first)
     if dice.random() < 0.7:
         happens("phone_answers", True)
@@ -657,18 +689,21 @@ def named():
     looked_up = c(5, "route", C, roads=True)
     wander, start = c(3, "wander", C), c(4, "route", D, roads=True)
 
-    def around(command, *between, waits=True):
-        """The connection ends while the phone answers a Warp and this waits, or while this is still being read."""
-        busy = [*sent(c(2, "place", B)), ("arrive", command)]
-        if waits:
-            return [*after()[:-1], *busy, ("read", command), ("lose", between[0]), ("phone_answers", True), *between[1:]]
-        return [*after(), *busy, ("phone_answers", True), ("lose", between[0]), *between[1:], ("read", command)]
+    def around(command, *between, where):
+        """The connection ends while the phone answers a Warp and this waits, while this is still being read, or before its
+        message has even left the browser."""
+        busy, back = [*sent(c(2, "place", B)), *pressed(command)], ("phone_answers", True)
+        if where == "waits":
+            return [*after()[:-1], *busy, ("arrive", command), ("read", command), ("lose", between[0]), back, *between[1:]]
+        if where == "is being read":
+            return [*after(), *busy, ("arrive", command), back, ("lose", between[0]), *between[1:], ("read", command)]
+        return [*after(), *busy, back, ("lose", between[0]), *between[1:], ("arrive", command), ("read", command)]
 
     again, other, back = ("connect", "mine"), ("connect", "yours"), ("phone_answers", True)
     lost_ones = {
-        f"{kind} {'waits' if waits else 'is being read'}, {how}": around(c(3, kind, where, **about), *between, waits=waits)
-        for kind, where, about in (("place", C, {}), ("reset", None, {}), ("undo", D, {}), ("wander", C, {}), ("joystick", None, key), ("route", C, {}))
-        for waits in (True, False)
+        f"{kind} {where}, {how}": around(c(3, kind, place, **about), *between, where=where)
+        for kind, place, about in (("place", C, {}), ("reset", None, {}), ("undo", D, {}), ("wander", C, {}), ("joystick", None, key), ("route", C, {}))
+        for where in ("waits", "is being read", "is on its way")
         for how, between in (("the cable is pulled", (False, again, back)), ("another iPhone is picked", (True, other)),
                              ("the same one is picked again", (True, again, back)), ("no iPhone comes back", (False,)))
     }
@@ -680,17 +715,23 @@ def named():
             *after(c(2, "place", B)), back, *sent(roads, stop), ("lose", True), other, ("roads", roads, True)],
         "roads fail after the same iPhone is back": [*after(c(2, "place", B)), back, *sent(roads), ("lose", False), again, back, ("roads", roads, False)],
         "a Start is given without an iPhone, and read once it is back": [
-            *after(c(2, "place", B)), back, ("lose", False), ("arrive", late := c(3, "route", C)), again, back, ("read", late), *sent(c(4, "place", C))],
+            *after(c(2, "place", B)), back, ("lose", False), *pressed(late := c(3, "route", C)), ("arrive", late), again, back, ("read", late), *sent(c(4, "place", C))],
         "a Warp is given and read without an iPhone": [*after(c(2, "place", B)), back, ("lose", False), *sent(c(3, "place", C)), again, back],
         "a Warp while the same iPhone is connecting, and one after it": [
             *after(c(2, "place", B)), back, ("lose", False), again, *sent(c(3, "place", C)), back, *sent(c(4, "place", D))],
         "a Warp is given while the iPhone is connecting, and read once it is there": [
-            *after(c(2, "place", B)), back, ("lose", False), again, ("arrive", early := c(3, "place", C)), back, ("read", early)],
+            *after(c(2, "place", B)), back, ("lose", False), again, *pressed(early := c(3, "place", C)), ("arrive", early), back, ("read", early)],
         "a Start is given while the iPhone does not take its place back": [
             *after(c(2, "place", B)), back, ("lose", False), again, *sent(c(3, "route", C, roads=True), c(4, "route", D)), ("phone_answers", False)],
         "a Reset while the same iPhone is connecting": [*after(c(2, "place", B)), back, ("lose", False), again, *sent(c(3, "reset")), back],
         "a Warp is given while the iPhone does not take its place back": [
             *after(c(2, "place", B)), back, ("lose", False), again, *sent(c(3, "place", C), c(4, "reset")), ("phone_answers", False), again, back],
+        "a Warp in a window that still shows the connection from before": [
+            *after(c(2, "place", B)), back, ("look", 1), ("lose", False), again, back, ("press", old := c(3, "place", C)), ("arrive", old),
+            ("read", old), *sent(c(4, "place", C))],
+        "a Warp in a window that shows no iPhone yet": [
+            *after(c(2, "place", B)), back, ("lose", False), ("look", 1), again, back, ("press", none := c(3, "place", C)), ("arrive", none),
+            ("read", none), *sent(c(4, "place", C))],
         "a Reset waits for its own iPhone, not for the next": [
             *after()[:-1], *sent(c(2, "reset")), ("lose", True), back, other, ("lose", True), again, back],
         "a Start runs while a Warp waits, and both end": [
@@ -779,9 +820,12 @@ def test_the_connection_ends_at_every_moment():
     """How it ends, against where a command is then. The random scripts have to go through all of them."""
     seen = {}
     for seed in range(RUNS):
-        model, arrived, script = Model(), [], random_script(seed)
+        model, on_its_way, arrived, script = Model(), [], [], random_script(seed)
         for n, (what, *about) in enumerate(script):
-            if what == "arrive" and not about[0].stops:
+            if what == "press" and not about[0].stops:
+                on_its_way.append(about[0])
+            elif what == "arrive" and about[0] in on_its_way:
+                on_its_way.remove(about[0])
                 arrived.append(about[0])
             elif what == "read" and about[0] in arrived:
                 arrived.remove(about[0])
@@ -789,9 +833,9 @@ def test_the_connection_ends_at_every_moment():
                 after = next((event[1] for event in script[n:] if event[0] == "connect"), None)
                 how = "nobody" if after is None else "pulled" if not about[0] else "the same" if after == model.target else "another"
                 looked_up = [c for c in model.looking if c in model.line]
-                for where, commands in (("being read", arrived), ("looked up", looked_up), ("at the iPhone", [model.at_phone] if model.at_phone else []),
+                for where, commands in (("on its way", on_its_way), ("being read", arrived), ("looked up", looked_up), ("at the iPhone", [model.at_phone] if model.at_phone else []),
                                         ("in line", [c for c in model._pending() if c not in looked_up])):
                     seen[how, where] = seen.get((how, where), 0) + len(commands)
             getattr(model, what)(*about)
     assert all(seen.get((how, where), 0) > 10 for how in ("pulled", "the same", "another")
-               for where in ("being read", "in line", "looked up", "at the iPhone")), f"too little happens in them: {seen}"
+               for where in ("on its way", "being read", "in line", "looked up", "at the iPhone")), f"too little happens in them: {seen}"

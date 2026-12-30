@@ -75,14 +75,15 @@ class Message:
 
 
 class Page:
-    """Numbers what it sends, like the real one."""
+    """Numbers what it sends, like the real one, and says which connection it showed at the press."""
 
     def __init__(self, port):
         self._port, self._id, self._turn = port, str(uuid.uuid4()), 0
 
     def give(self, path, **body):
         self._turn += 1
-        return Message(self._port, path, {"phone": "mine", "page": self._id, "turn": self._turn, **body})
+        here = {"phone": "mine", "connection": status()["connection"]}
+        return Message(self._port, path, {**here, "page": self._id, "turn": self._turn, **body})
 
     def do(self, path, **body):
         return self.give(path, **body).finish()
@@ -99,6 +100,12 @@ def status():
 
 def moving():
     return status()["moving"]
+
+
+def unplug(on_purpose=False):
+    """As the connection does it: first the status says so, then it lets go."""
+    app.connection.location.link.drop()
+    app.connection.location.detach(on_purpose)
 
 
 def went_near(phone, place, metres=5000):
@@ -283,16 +290,18 @@ OTHERS = {
 ENDINGS = {"pulled": (False, "mine"), "the same one again": (True, "mine"), "another one": (True, "yours")}
 
 
+@pytest.mark.parametrize("held_up", ["in the browser", "while it is read"])
 @pytest.mark.parametrize("ending", ENDINGS)
 @pytest.mark.parametrize("command", [*KINDS, *OTHERS])
-def test_what_is_still_being_read_ends_with_its_connection(page, phone, bridge, command, ending):
-    """The iPhone is back before the rest of the message is. Nobody asked this connection for it."""
+def test_a_command_ends_with_the_connection_it_was_pressed_for(page, phone, bridge, command, ending, held_up):
+    """The iPhone is back before the message is, or before the rest of it. Nobody asked this connection for it."""
     page.do("/api/location/set", **{"lat": 40.01, "lon": -74.0})
     path, body = {**KINDS, **OTHERS}[command]
     late = page.give(path, **body)
-    late.begin()
+    if held_up == "while it is read":
+        late.begin()
     on_purpose, udid = ENDINGS[ending]
-    app.connection.location.detach(on_purpose)
+    unplug(on_purpose)
     app.connection.location.attach(back := Phone(), bridge, udid)
     sent, before = len(phone.sent), status()
     assert late.finish() == (412 if udid == "yours" else 410) and "othing was changed" in late.said["error"]
@@ -304,23 +313,52 @@ def test_what_is_still_being_read_ends_with_its_connection(page, phone, bridge, 
         assert again.finish() == 200, "a new one works at once"
 
 
+@pytest.mark.parametrize("held_up", ["in the browser", "while it is read"])
 @pytest.mark.parametrize("command", [*KINDS, "warp"])
-def test_what_was_given_without_an_iphone_does_not_wait_for_one(page, bridge, command):
-    """Read a moment earlier it would have been refused. How long that takes must not decide where the iPhone goes."""
+def test_what_was_given_without_an_iphone_does_not_wait_for_one(page, bridge, command, held_up):
+    """A moment earlier it would have been refused. How long it takes must not decide where the iPhone goes."""
     path, body = {**KINDS, **OTHERS}[command]
-    app.connection.location.detach()
+    unplug()
     late = page.give(path, **body)
-    late.begin()
+    if held_up == "while it is read":
+        late.begin()
     app.connection.location.attach(back := Phone(), bridge, "mine")
     assert late.finish() == 410 and moving() is None and status()["location"] == HOME
     assert not went_near(back, (48.0, 2.0)) and not went_near(back, tuple(ROME.values()))
     assert page.do(path, **body) == 200, "a new one works at once"
 
 
+@pytest.mark.parametrize("shown", ["nothing", None, "7", 7.0, True])
+def test_a_command_that_names_no_connection_is_for_none(page, phone, shown):
+    path, body = OTHERS["warp"]
+    sent, message = len(phone.sent), page.give(path, **{**body, "connection": shown})
+    assert message.finish() == 410 and "othing was changed" in message.said["error"]
+    unplug()
+    message = page.give(path, **{**body, "connection": shown})
+    assert message.finish() == 503 and "No iPhone is connected" in message.said["error"]
+    assert not went_near(phone, tuple(ROME.values())) and len(phone.sent) == sent
+
+
+def test_each_connection_has_a_number_of_its_own(bridge):
+    """Also one that an earlier run of the app gave. None is shown while there is no connection."""
+    numbers = []
+    for _ in range(2):
+        location = location_service.LocationService()
+        assert location.status()["connection"] is None
+        for udid in ("mine", "mine", "yours"):
+            location.attach(Phone(), bridge, udid)
+            numbers.append(location.status()["connection"])
+        location.link.looked(False, False)
+        assert location.status()["connection"] is None
+        location.detach()
+        time.sleep(0.01)    # opening the app again takes longer
+    assert numbers == sorted(set(numbers)) and len(numbers) == 6
+
+
 def test_a_reset_that_is_still_being_read_reaches_its_iphone(page, bridge):
     late = page.give("/api/location/clear")
     late.begin()
-    app.connection.location.detach()
+    unplug()
     app.connection.location.attach(back := Phone(), bridge, "mine")
     assert late.finish() == 200 and back.cleared == 1 and status()["real"]
 

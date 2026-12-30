@@ -24,12 +24,13 @@ class OtherPhone(Problem):
 
 
 class ConnectionEnded(Problem):
-    """The connection this was given for ended before it began. The person does not know that yet."""
+    """This was given for a connection that is over, or for none. There can be a new one by now, that the page did not show yet."""
 
     status = 410
 
     def __init__(self):
-        super().__init__("The connection to the iPhone ended first, so nothing was changed. Try again once it is connected.")
+        super().__init__("The connection to the iPhone is not the same any more, so nothing was changed. "
+                         "Look at the top right, then try again.")
 
 
 class PhoneError(Problem):

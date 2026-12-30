@@ -138,12 +138,15 @@ async function change(method, path, body, signal) {
 const get = path => request("GET", path);
 const post = (path, body, signal) => change("POST", path, body, signal);
 const remove = (path, body) => change("DELETE", path, body);
-/** A command says which phone this page shows, so another one is never moved instead. It also says when it was given:
-    the app obeys the commands of a page in this order, even when a later one gets there first. */
+/** A command says which phone this page showed when it was given, and over which connection, so nothing else is ever moved
+    instead, however long it takes to get there. It also says when that was: the app obeys the commands of a page in this
+    order, even when a later one gets there first. */
 const PAGE = String(Math.random());
 let turn = 0;
-async function command(path, body, { phone = shown?.target ?? null, given = ++turn, signal } = {}) {
-    const answer = await post(path, { ...body, phone, page: PAGE, turn: given }, signal);
+function onScreenNow() { return { phone: shown?.target ?? null, connection: shown?.connection ?? null }; }
+async function command(path, body, { from = onScreenNow(), given = ++turn, signal } = {}) {
+    const about = { ...body, ...from, page: PAGE, turn: given };
+    const answer = await post(path, about, signal);
     // Whatever moves the phone ends a start that was asked for before it, and so do its Stop and a switch. A later start goes on.
     if (starting?.given < given && /location|start|move|route.stop|connect/.test(path)) starting = null;
     return answer;
@@ -327,7 +330,7 @@ function renderRoute(state, before) {
     show("btn-route-resume", running && now.paused);
     show("route-progress", running);
     show("status-route", running);
-    if (!state.phone.connected || state.target !== before?.target) starting = null; // it was for a connection that is over
+    if (state.connection !== before?.connection) starting = null; // it was for the one before
     if (starting?.lookup && !running && state.lookup?.id !== starting.lookup) starting = null; // called off elsewhere, as by a schedule
     if (starting && state.lookup && !state.lookup.error) lookupsHere.add(starting.lookup = state.lookup.id);
     showSpeed();
@@ -1158,7 +1161,7 @@ function heldDirection() {
 function look() {
     const direction = heldDirection();
     if (direction !== wanted.direction) {
-        const press = wanted.direction ? wanted.press : { id: String(Math.random()), phone: shown?.target ?? null };
+        const press = wanted.direction ? wanted.press : { id: String(Math.random()), from: onScreenNow() };
         wanted = { direction, press, given: ++turn };
         turn++; // kept for the stop, in case this fails
     }
@@ -1174,14 +1177,16 @@ async function steer() {
     if (!wanted.direction) return attempt(() => stopPress(before.press, wanted.given));
     const mine = wanted, { direction, press, given } = mine, { signal } = steering = new AbortController();
     try {
-        await command("/api/joystick/move", { direction, speed: speed(), press: press.id }, { phone: press.phone, given, signal });
+        await command("/api/joystick/move", { direction, speed: speed(), press: press.id }, { from: press.from, given, signal });
         mine.begun = true;
         refresh();
     } catch (e) {
         if (signal.aborted) return;
         // It may have arrived all the same. It is not tried again in a loop, so whoever still holds on has to press again.
-        stopPress(press, given + 1).catch(() => {});
+        const stopped = stopPress(press, given + 1).catch(() => {});
         steeringEnded(e);
+        await stopped;
+        refresh(); // the connection can be another one now, and the next press is for that
     }
 }
 
@@ -1192,7 +1197,7 @@ function steeringEnded(e) {
     if (!e.skipped && !said) toast(e.message, "error");
 }
 
-function stopPress(press, given) { return command("/api/joystick/stop", { press: press.id }, { phone: press.phone, given }); }
+function stopPress(press, given) { return command("/api/joystick/stop", { press: press.id }, { from: press.from, given }); }
 
 /** Without this the app stops steering, as when this page is closed or hangs. */
 async function sayStillHeld() {
