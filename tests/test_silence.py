@@ -209,14 +209,22 @@ class World:
         if here and (self.using or self.was_away):
             if was_silent and self.stage != "again":
                 self.becomes("again", AGAIN)
-            assert set(during) == {self.expected(connects=True)}, "while it was at it"
+            at_it = self.expected(connects=True)
             self._tried(was_silent)
+            assert set(self._until_connected(during, at_it)) == {at_it}, "while it was at it"
         else:
             if self.stage == "again":
                 self.becomes("gave up", GAVE_UP)
             assert self.tries == tries and set(during) <= {self.expected()}
             self.using, self.was_away = None, self.was_away or not here
         assert self.shown() == self.expected()
+
+    def _until_connected(self, during, at_it):
+        """The iPhone holds its place as soon as it is connected. That can be before the try itself is over, and after."""
+        after = {("connecting", None), self.expected()} - {at_it} if self.using else set()
+        while during and during[-1] in after:
+            during.pop()
+        return during
 
     def _tried(self, was_silent):
         self.using, self.was_away = None, False
@@ -265,9 +273,7 @@ class World:
             if worked:
                 self.using = self.wanted, self.listed[self.wanted]
                 self.becomes("connected")
-        while during and during[-1] == self.expected():     # it is over, and the iPhone already holds its place
-            during.pop()
-        assert set(during) <= {before, ("connecting", None)}, "while it was at it"
+        assert set(self._until_connected(during, before)) <= {before, ("connecting", None)}, "while it was at it"
         self.compare()
 
     def command(self, act):
