@@ -83,19 +83,17 @@ class SavedList:
                 items.insert(0 if first else len(items), item)
             self._write(items[:limit])
 
-    def delete(self, value):
-        with self._lock:
-            self._write([item for item in self.read() if str(item.get(self._key)) != str(value)])
-
-    def delete_shown(self, item):
-        """Delete exactly this one, as a page shows it. By now its name can stand for something else."""
+    def delete_shown(self, item, as_shown=lambda row: row):
+        """Delete exactly this one, as a page shows it. By now its name can stand for something else, and two old ones
+        can have the same number."""
         with self._lock:
             items = self.read()
-            if item in items:
-                items.remove(item)
+            rows = [as_shown(row) for row in items]
+            if item in rows:
+                del items[rows.index(item)]
                 self._write(items)
-            elif any(other.get(self._key) == item.get(self._key) for other in items):
-                raise OutOfDate(f"Another window changed \"{item.get(self._key)}\", so it was not deleted. "
+            elif any(row.get(self._key) == item.get(self._key) and row.get("name") == item.get("name") for row in rows):
+                raise OutOfDate(f"Another window changed \"{item.get('name')}\", so it was not deleted. "
                                 "The list shows it as it is now.")
 
     def clear(self):

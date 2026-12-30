@@ -767,7 +767,7 @@ function loadSchedules() {
         name: s.name ?? "No name", title: near(s),
         note: s.damaged ? "Damaged, so it does not run" : s.phone ? "iPhone " + shortId(s.phone) : "any iPhone",
         detail: s.damaged ? "" : s.time + " " + dayNames(s.days),
-        drop: async () => { await remove("/api/schedules/" + encodeURIComponent(s.id)); await loadSchedules(); },
+        drop: () => remove("/api/schedules", s).finally(loadSchedules),
     }));
 }
 
@@ -807,7 +807,7 @@ function loadRoutes() {
             map.flyTo([points[0].lat, points[0].lng], 14);
             toast('Loaded "' + r.name + '"');
         }),
-        drop: async () => { await remove("/api/routes/" + encodeURIComponent(r.id)); await loadRoutes(); },
+        drop: () => remove("/api/routes", r).finally(loadRoutes),
     }));
 }
 

@@ -369,9 +369,9 @@ def api_routes_save():
     return jsonify({})
 
 
-@app.route("/api/routes/<route_id>", methods=["DELETE"])
-def api_routes_delete(route_id):
-    storage.routes.delete(route_id)
+@app.route("/api/routes", methods=["DELETE"])
+def api_routes_delete():
+    storage.routes.delete_shown(_body())
     return jsonify({})
 
 
@@ -401,9 +401,14 @@ def api_profiles_delete():
     return jsonify({})
 
 
+def _as_shown(s):
+    """A schedule as the page gets it."""
+    return {**s, "id": str(s.get("id")), "damaged": _is_damaged(s)}
+
+
 @app.route("/api/schedules")
 def api_schedules_list():
-    return jsonify([{**s, "id": str(s.get("id")), "damaged": _is_damaged(s)} for s in storage.schedules.read()])
+    return jsonify([_as_shown(s) for s in storage.schedules.read()])
 
 
 @app.route("/api/schedules", methods=["POST"])
@@ -426,9 +431,9 @@ def api_schedules_create():
     return jsonify({})
 
 
-@app.route("/api/schedules/<schedule_id>", methods=["DELETE"])
-def api_schedules_delete(schedule_id):
-    storage.schedules.delete(schedule_id)
+@app.route("/api/schedules", methods=["DELETE"])
+def api_schedules_delete():
+    storage.schedules.delete_shown(_body(), _as_shown)
     return jsonify({})
 
 

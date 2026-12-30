@@ -27,7 +27,7 @@ def test_a_missing_file_is_an_empty_list():
 @pytest.mark.parametrize("content", ["[{", '{"name": "Home"}', "[1]", "\x00"])
 def test_a_file_it_cannot_understand_is_never_replaced(saved, content):
     Path(saved.path).write_text(content, encoding="utf-8")
-    for change in (saved.read, lambda: saved.save({"name": "New", "id": "1"}), lambda: saved.delete("New"), lambda: saved.delete_shown({"name": "New"})):
+    for change in (saved.read, lambda: saved.save({"name": "New", "id": "1"}), lambda: saved.delete_shown({"name": "New"})):
         with pytest.raises(StorageError, match="Nothing was changed"):
             change()
     assert Path(saved.path).read_text(encoding="utf-8") == content
@@ -56,8 +56,8 @@ def test_named_routes_stay_until_deleted():
     for n in range(60):
         storage.routes.save({"id": str(n), "name": f"Route {n}"}, first=True)
     assert len(storage.routes.read()) == 60
-    storage.routes.delete("7")
-    assert "7" not in [r["id"] for r in storage.routes.read()]
+    storage.routes.delete_shown({"id": "7", "name": "Route 7"})
+    assert len(storage.routes.read()) == 59 and "7" not in [r["id"] for r in storage.routes.read()]
 
 
 def test_an_item_from_an_older_version_can_be_deleted():

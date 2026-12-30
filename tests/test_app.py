@@ -125,10 +125,7 @@ def test_saved_things_do_not_need_a_phone(client):
         assert client.post(address, json=item).status_code == 200, address
         listed = client.get(address).json
         assert [{k: i[k] for k in item} for i in listed] == [item], address
-        if "id" in listed[0]:
-            assert client.delete(f"{address}/{listed[0]['id']}").status_code == 200
-        else:
-            assert client.delete(address, json=listed[0]).status_code == 200
+        assert client.delete(address, json=listed[0]).status_code == 200
         assert client.get(address).json == []
 
 
@@ -163,6 +160,41 @@ def test_only_the_item_that_the_row_shows_is_deleted(client, address, was, now):
     assert client.delete(address, json=before[0]).status_code == 200
     assert [item["name"] for item in client.get(address).json] == ["Evening"]
     assert client.delete(address, json=before[0]).status_code == 200, "it is gone already, as asked"
+
+
+OLD = {     # as the public version wrote them, numbered by the millisecond
+    "/api/schedules": (storage.schedules, lambda name, n: {
+        "id": "1760000000000", "name": name, "lat": 40.7 + n, "lon": -74, "time": f"0{n}:00", "days": ["mon"], "enabled": True}),
+    "/api/routes": (storage.routes, lambda name, n: {
+        "id": "1760000000000", "name": name, "waypoints": [{"lat": 1, "lng": n}, {"lat": 3.5, "lng": 4}], "speed": 5, "mode": "once",
+        "distance_km": 1.5, "created": "2026-01-01T00:00:00"}),
+}
+
+
+@pytest.mark.parametrize("first", [0, 1])
+@pytest.mark.parametrize("address", OLD)
+def test_two_old_rows_with_one_number_are_deleted_one_by_one(client, address, first):
+    saved, row = OLD[address]
+    both = [row("Morning", 1), row("Evening", 2)]
+    storage._write_json(saved.path, both)
+    shown = client.get(address).json
+    assert client.delete(address, json=shown[first]).status_code == 200
+    assert saved.read() == [both[1 - first]], "the other one stays, as it was"
+    assert client.delete(address, json=shown[first]).status_code == 200, "it is gone already, as asked"
+    assert saved.read() == [both[1 - first]]
+    assert client.delete(address, json=shown[1 - first]).status_code == 200 and saved.read() == []
+
+
+@pytest.mark.parametrize("address", OLD)
+def test_a_row_that_was_changed_since_is_not_deleted(client, address):
+    saved, row = OLD[address]
+    storage._write_json(saved.path, [row("Morning", 1)])
+    shown = client.get(address).json[0]
+    storage._write_json(saved.path, [row("Morning", 2)])
+    refused = client.delete(address, json=shown)
+    assert refused.status_code == 410 and 'Another window changed "Morning"' in refused.json["error"]
+    assert saved.read() == [row("Morning", 2)]
+    assert client.delete(address, json=client.get(address).json[0]).status_code == 200 and saved.read() == []
 
 
 def test_a_profile_is_never_loaded_by_its_name(connected, phone):
@@ -543,14 +575,15 @@ def test_one_damaged_schedule_does_not_stop_the_others(connected, phone, key, va
     assert phone.sent[0] == (10, 20) and not any(lat == 1 for lat, _ in phone.sent), "the damaged one goes nowhere"
     watch.check(at(8, 1))
     assert notices(connected) == [], "it was named, read and closed"
-    assert [s["damaged"] for s in connected.get("/api/schedules").json] == [True, False]
-    assert connected.delete("/api/schedules/1").status_code == 200 and len(connected.get("/api/schedules").json) == 1
+    shown = connected.get("/api/schedules").json
+    assert [s["damaged"] for s in shown] == [True, False]
+    assert connected.delete("/api/schedules", json=shown[0]).status_code == 200 and connected.get("/api/schedules").json == shown[1:]
 
 
 @pytest.mark.parametrize("row", [{"id": 5}, {}, {"id": None, "days": 1}])
 def test_any_row_in_the_schedules_can_be_deleted(client, row):
     Path(storage.schedules.path).write_text(json.dumps([{**AT_8, "id": "1"}, {**AT_8, **row}]), encoding="utf-8")
-    assert client.delete(f"/api/schedules/{client.get('/api/schedules').json[1]['id']}").status_code == 200
+    assert client.delete("/api/schedules", json=client.get("/api/schedules").json[1]).status_code == 200
     assert [s["id"] for s in client.get("/api/schedules").json] == ["1"]
 
 
