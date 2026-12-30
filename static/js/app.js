@@ -832,9 +832,9 @@ function fillList(id, rows, emptyText) {
     $(id).replaceChildren(...rows.map(row => {
         const item = element("div", "saved-item"), main = element(row.pick ? "button" : "div", "saved-pick");
         main.append(element("span", "saved-name", row.name));
-        if (row.note) main.firstChild.append(element("span", "saved-note", row.note));
         if (row.detail) main.append(element("span", "saved-coords", row.detail));
-        if (row.title) main.title = row.title;
+        if (row.note) main.append(element("span", "saved-note", row.note));
+        main.title = row.title ? row.name + ", " + row.title : row.name;     // a long name is cut off with dots
         if (row.pick) main.addEventListener("click", row.pick);
         item.append(main);
         if (row.drop) {
@@ -903,17 +903,17 @@ function loadSaved() {
 function loadSchedules() {
     return loadList("schedule-list", "/api/schedules", "No schedules", s => ({
         name: s.name ?? "No name", title: near(s),
-        note: s.damaged ? "Damaged, so it does not run" : s.phone ? "iPhone " + shortId(s.phone) : "any iPhone",
-        detail: s.damaged ? "" : s.time + " " + dayNames(s.days),
+        note: s.damaged ? "Damaged, so it does not run" : (s.phone ? "iPhone " + shortId(s.phone) : "Any iPhone") + ", " + dayNames(s.days),
+        detail: s.damaged ? "" : s.time,
         drop: () => remove("/api/schedules", s).finally(loadSchedules),
     }));
 }
 
 function dayNames(days) {
     const joined = days.join(" ");
-    if (days.length === 7) return "Every day";
-    if (joined === "mon tue wed thu fri") return "Weekdays";
-    if (joined === "sat sun") return "Weekends";
+    if (days.length === 7) return "every day";
+    if (joined === "mon tue wed thu fri") return "weekdays";
+    if (joined === "sat sun") return "weekends";
     return days.map(d => d[0].toUpperCase() + d[1]).join(" ");
 }
 

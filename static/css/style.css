@@ -160,7 +160,7 @@ body {
     background: var(--surface-solid);
     border: 1px solid var(--border);
     border-radius: var(--radius);
-    overflow-y: auto; max-height: 340px;
+    overflow: hidden auto; max-height: 340px;
     display: none;
     box-shadow: 0 12px 40px rgba(0,0,0,0.6);
     animation: slideDown 0.15s ease;
@@ -261,7 +261,7 @@ body {
 .hud-panel-body {
     padding: 4px 10px 10px;
     border-top: 1px solid var(--border);
-    overflow-y: auto;
+    overflow: hidden auto;      /* never sideways: Safari's engine would, by the width of the other bar */
 }
 
 /* ── Coordinate display ─────────────────────────── */
@@ -437,7 +437,7 @@ input[type="number"]::-webkit-inner-spin-button { -webkit-appearance: none; marg
 
 /* ── Saved / Recent / Popular lists ──────────────── */
 
-.saved-list { max-height: 110px; overflow-y: auto; }
+.saved-list { max-height: 110px; overflow: hidden auto; }
 
 .saved-item {
     display: flex; align-items: center;
@@ -449,7 +449,7 @@ input[type="number"]::-webkit-inner-spin-button { -webkit-appearance: none; marg
 
 .saved-pick {
     flex: 1; min-width: 0;
-    display: flex; align-items: center; gap: 5px;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 0 5px;
     padding: 4px 5px;
     background: none; border: none; border-radius: 4px;
     color: inherit; font: inherit; text-align: left;
@@ -461,7 +461,7 @@ button.saved-pick { cursor: pointer; }
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 
-.saved-note { display: block; font-size: 11px; font-weight: 400; color: var(--text-tertiary); }
+.saved-note { flex-basis: 100%; font-size: 11px; color: var(--text-tertiary); }     /* a line of its own, so all of it can be read */
 
 .saved-coords {
     font-size: 11px; color: var(--text-tertiary);
@@ -877,7 +877,7 @@ kbd {
     padding: 8px 10px; border-radius: var(--radius-sm);
     background: none; border: none; color: inherit;
     cursor: pointer; transition: background 0.12s;
-    font: inherit; font-size: 12px;
+    font: inherit; font-size: 12px; white-space: nowrap;
 }
 .device-option:hover { background: var(--surface-hover); }
 .device-option .mono { font-size: 11px; color: var(--text-secondary); }
@@ -887,16 +887,17 @@ kbd {
 
 #toasts {
     position: fixed; top: calc(var(--topbar-h) + 10px); left: 50%;
-    transform: translateX(-50%); z-index: 2000;
+    transform: translateX(-50%); z-index: 950;      /* over the panels, and under the lists that open from the bar */
     display: flex; flex-direction: column; align-items: center;
     gap: 5px; pointer-events: none;
     width: max-content; max-width: calc(100vw - 2 * var(--panel-w) - 40px);
 }
 /* Many can wait here to be closed. They scroll, above the buttons of the map. */
-#toasts:has(> :nth-child(5)) { max-height: calc(100vh - var(--topbar-h) - 180px); overflow-y: auto; }
+#toasts:has(> :nth-child(5)) { max-height: calc(100vh - var(--topbar-h) - 180px); overflow: hidden auto; }
 
 .toast {
     flex-shrink: 0;
+    max-width: 100%; overflow-wrap: anywhere;       /* a name can be long and without a space */
     padding: 7px 16px;
     background: var(--surface-solid);
     border: 1px solid var(--border);
