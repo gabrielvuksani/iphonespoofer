@@ -940,7 +940,7 @@ function loadRoutes() {
         pick: () => attempt(() => {
             const points = Array.isArray(r.waypoints) ? r.waypoints : [];
             if (points.length < 2 || !points.every(p => isPlace({ lat: p.lat, lon: p.lng }))) throw new Error("That route has points that are not on the map");
-            changeRoute(points, { track: r.track, distance: r.distance_km });
+            changeRoute(points, { track: r.track, distance: r.distance_km, mode: r.mode });
             useSettings(r.speed, r.mode);
             map.flyTo([points[0].lat, points[0].lng], 14);
             toast('Loaded "' + r.name + '"');
@@ -1129,7 +1129,8 @@ function modeName(mode) { return [...$("route-mode").options].find(o => o.value 
 function shownRoute() {
     const settings = routeSettings();
     if (!(settings.speed > 0)) throw new Error("Enter a speed above zero.");
-    return { waypoints: route.points, track: route.track, ...settings, distance_km: route.distance };
+    // A loop goes back to the start as well, so the distance only counts for the mode it was worked out for.
+    return { waypoints: route.points, track: route.track, ...settings, distance_km: settings.mode === route.mode ? route.distance : null };
 }
 
 async function saveRoute(name, shownThen) {
