@@ -59,7 +59,7 @@ class Desk:
             yield ("goes_silent",)
         if now.stage == "again" and now.phone:
             yield ("answers",)
-        if has_lock and now.stage in ("connected", "again", "gave up"):
+        if has_lock:
             yield from (("app_looks", tries) for tries in (True, False))
         if self.own:
             yield from (("own_try_ends", how) for how in (A, "none", "deaf"))
@@ -171,4 +171,4 @@ def test_the_page_says_the_right_thing_after_every_order_of_events():
                     seen.add(where)
                     longer.append((*way, step))
         ways = longer
-    assert len(seen) > 4000, "it has been everywhere"
+    assert len(seen) > 5000, "it has been everywhere"
