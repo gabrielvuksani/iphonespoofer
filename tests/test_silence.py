@@ -36,7 +36,7 @@ class Wire:
     def __init__(self, world, trouble):
         self.world, self.trouble = world, trouble
         self.missed = 0         # answers in a row
-        self.missed_at = None
+        self.allowed = location_service.HOLD_MISSES_ALLOWED     # and how many it may, until the next answer
 
     async def set(self, lat, lon):
         self._answer()
@@ -51,9 +51,11 @@ class Wire:
             self.world.clock.time += location_service.ANSWER_TIME
             self.world.meanwhile()
         if self.trouble:
-            self.missed, self.missed_at = self.missed + 1, self.world.clock.time
+            self.missed += 1
+            if self.world.location.status()["moving"]:
+                self.allowed = location_service.MISSES_ALLOWED
             raise OSError(self.trouble)
-        self.missed = 0
+        self.missed, self.allowed = 0, location_service.HOLD_MISSES_ALLOWED
 
 
 class World:
@@ -77,7 +79,7 @@ class World:
         self.readable = True
         self.refuses = self.is_deaf = self.goes_meanwhile = self.no_admin = False
         self.wire = None        # the last connection
-        self.tries = 0
+        self.tries, self.tried_at = 0, None
         self.during = None      # what the page was told while the app looked and connected
         self.meanwhile = lambda: None   # what people do while the app waits for an answer
         self.next_look = self.clock.time + LOOK_EVERY
@@ -103,7 +105,7 @@ class World:
                 if not (is_for_connecting and self.goes_meanwhile)]
 
     async def _connect(self, address, port):
-        self.tries += 1
+        self.tries, self.tried_at = self.tries + 1, self.clock.time
         self.note()
         if self.refuses:
             raise OSError("no developer mode")
@@ -141,9 +143,9 @@ class World:
                 self.wants_reset = False
             elif self.stage == "connected" and shown[0] == "connecting":
                 nothing_held = self.wants_reset or self.status()["location"] is None
-                assert nothing_held or self.wire.missed >= location_service.MISSES_ALLOWED, "it only missed one"
+                assert nothing_held or self.wire.missed >= self.wire.allowed, "it may miss more than that"
                 self.becomes("again", AGAIN)
-            assert self.stage == "again" or self.wire.missed < location_service.HOLD_MISSES_ALLOWED, "it still counts as connected"
+            assert self.stage == "again" or self.wire.missed < self.wire.allowed, "it still counts as connected"
         assert shown == self.expected()
 
     # ── What can happen ────────────────────────────────────
@@ -207,9 +209,12 @@ class World:
         self.compare()
 
     def command(self, act):
+        was_moving = self.status()["moving"]
         try:
             act(self.location)
         except PhoneError:
+            if was_moving:      # it ended that, and nobody has to wait longer for having tried
+                self.wire.allowed = location_service.MISSES_ALLOWED
             self.wants_reset = self.wants_reset or act is COMMANDS["Reset"]
         except Problem:
             pass
@@ -316,6 +321,9 @@ NAMED = {
     "a command is missed while nothing is held": ["goes silent", "Warp", "unplugged", "4 s"],
     "the message is closed": [*SILENT, "no list", "closes the message", "Warp", "4 s", "8 s", "closes the message", "a list", "4 s"],
     "the menu is opened while the list cannot be read": [*SILENT, "no list", "opens the menu", "opens the menu", "4 s", "a list", "4 s"],
+    "a Warp ends a route that nobody answers": ["Start", "1 s", "goes silent", "Warp", "1 s", "1 s", "1 s"],
+    "a route misses one, and later the place it holds misses more": [
+        "Start", "goes silent", "1 s", "answers again", "4 s", "Stop", "goes silent", "8 s", "answers again", "4 s"],
     "a Warp every four seconds": ["Warp home", "goes silent", *["Warp", "4 s"] * 8],
 }
 
@@ -342,16 +350,19 @@ def test_the_page_says_that_the_app_connects_again_exactly_while_it_does(monkeyp
             world.location.detach()
 
 
-def seconds_until_it_connects_again(monkeypatch, bridge, trouble, tried):
-    """From the moment a place cannot be held any more until the app is set on connecting again, with these commands at these
-    times. As in the app, they come in and it looks which iPhones are there while it waits for an answer too."""
+def seconds_until_it_connects_again(monkeypatch, bridge, start, trouble, tried):
+    """From the moment nothing is answered any more, with these commands at these times: until the page says that the app
+    connects again and it stays that way, and until it does. As in the app, commands come in and it looks which iPhones are
+    there while it waits for an answer too."""
+    random.seed(1)      # a wander rests as long in every run
     world = World(monkeypatch, bridge)
     world.connect("mine")
     COMMANDS["Warp"](world.location)
     COMMANDS["Warp home"](world.location)
+    COMMANDS[start](world.location)
     world.wait(4)
-    wire, clock, began, tried, threads, since = world.wire, world.clock, world.clock.time, sorted(tried), [], None
-    world.shown = lambda: None
+    clock, began, tried, threads, since = world.clock, world.clock.time, sorted(tried), [], None
+    world.shown, world.next_look = lambda: None, began + LOOK_EVERY
 
     def begin(act, *about):
         def run():
@@ -368,32 +379,41 @@ def seconds_until_it_connects_again(monkeypatch, bridge, trouble, tried):
         if world.tries == 1:
             since = (since or clock.time) if world.link.info()["connecting"] else None
         if clock.time >= world.next_look:
-            world.next_look = clock.time + LOOK_EVERY
+            world.next_look += LOOK_EVERY
             begin(world.link.check)
         while tried and clock.time - began >= tried[0][0]:
             begin(COMMANDS[tried.pop(0)[1]], world.location)
 
-    wire.trouble, world.meanwhile = trouble, meanwhile
+    world.wire.trouble, world.meanwhile = trouble, meanwhile
     while world.tries == 1 and clock.time - began < 90:
-        clock.run(world.location, 0.5)
+        clock.run(world.location, STEP)
         meanwhile()
         for thread in threads:
             thread.join(5)
     world.location.detach()
-    return since - began if world.tries > 1 else float("inf")
+    if world.tries == 1:
+        return float("inf"), float("inf")
+    return (since or world.tried_at) - began, world.tried_at - began    # it can be too quick to be seen in between
 
 
-@pytest.mark.parametrize("trouble, runs", [("fails at once", 40), ("answers nothing", 20)])
-def test_trying_again_never_makes_it_later(monkeypatch, bridge, trouble, runs):
+STEP = 0.5      # seconds between two looks of this test, so it can see something that much later than it was
+TRIES = ("Warp", "Warp home", "Undo", "Reset", "Start", "Wander", "a key")     # a Stop asks the iPhone for nothing
+
+
+@pytest.mark.parametrize("trouble", ["fails at once", "answers nothing"])
+@pytest.mark.parametrize("start", ["Warp home", "Start", "Wander"])
+def test_trying_again_never_makes_it_later(monkeypatch, bridge, start, trouble):
     def seconds(tried):
-        return seconds_until_it_connects_again(monkeypatch, bridge, trouble, tried)
+        return seconds_until_it_connects_again(monkeypatch, bridge, start, trouble, tried)
 
-    nothing = seconds([])
-    assert nothing < 60
-    every = [seconds([(n, "Warp") for n in range(1, 90, step)]) for step in (2, 5, 10)]
-    assert max(every) <= nothing, f"{every}, and {nothing} without"
-    for seed in range(runs):
+    says, does = seconds([])
+    # Whoever pressed something just before the app lets go gets an answer first.
+    says, does = says + STEP, does + STEP + (location_service.ANSWER_TIME if trouble == "answers nothing" else 0)
+    assert does < 65
+    runs = [[(n, "Warp") for n in range(1, 90, step)] for step in (2, 5, 10)] + [[(0.1, "Warp")]]
+    for seed in range(16):
         dice = random.Random(seed)
-        tried = [(dice.uniform(0, nothing), dice.choice(list(COMMANDS))) for _ in range(dice.randint(1, 12))]
+        runs.append(sorted((dice.uniform(0, says), dice.choice(TRIES)) for _ in range(dice.randint(1, 12))))
+    for tried in runs:
         took = seconds(tried)
-        assert took <= nothing, f"seed {seed}: {took} s with {sorted(tried)}, and {nothing} without"
+        assert took[0] <= says and took[1] <= does, f"{took} s with {tried[:12]}, and {says}, {does} without"

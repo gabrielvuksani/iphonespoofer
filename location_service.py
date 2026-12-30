@@ -227,6 +227,7 @@ class LocationService:
         self._simulator = None
         self._bridge = None
         self._misses = 0            # how often in a row the phone in use did not answer, whatever it was asked
+        self._missed_moving = False     # whether a movement was going on at one of those
         self._phone = None          # the phone in use, or the last one
         self._known = {}            # every phone since the app was opened
         self._undo = None
@@ -284,7 +285,8 @@ class LocationService:
             if self._simulator:
                 self._since = Order().arrived
                 self._asked = [move for move in self._asked if move.kind == "reset" or move.error]
-            self._simulator, self._bridge, self._misses = None, None, 0
+            self._simulator, self._bridge = None, None
+        self._misses, self._missed_moving = 0, False
 
     # ── Talking to the phone (only with the lock) ──────────
     # Over the connection in use, or over a new one that is not there for commands yet.
@@ -300,8 +302,17 @@ class LocationService:
             print(f"[!] The iPhone did not take that: {e!r}")
             self._misses += 1
             raise PhoneError() from e
-        self._phone.heard, self._misses = self._clock.now(), 0
+        self._phone.heard = self._clock.now()
+        self._misses, self._missed_moving = 0, False
         self.link.answered()
+
+    def _is_silent(self, move):
+        """Whether it missed too many answers in a row, now that it missed one more. A movement may miss fewer than holding
+        a place. That stays so when a command ends the movement and gets no answer either, or whoever tries again would
+        wait longer than whoever does nothing."""
+        if move and not move.paused:
+            self._missed_moving = True
+        return self._misses >= (MISSES_ALLOWED if self._missed_moving else HOLD_MISSES_ALLOWED)
 
     def _put(self, place, new=None):
         self._phone.is_real = False  # also when no answer comes, because it may still have arrived
@@ -446,14 +457,14 @@ class LocationService:
             finally:
                 with self._line:
                     self._asked = [other for other in self._asked if other is not move]
-            ended = next((other.kind for other in (self._moving(), *replaced) if other and other.kind not in BUTTONS), None)
+            moving = self._moving()
+            ended = next((other.kind for other in (moving, *replaced) if other and other.kind not in BUTTONS), None)
             self._end()
             try:
                 yield ended
             except PhoneError as e:
                 move.error = str(e)
-                # As long as the phone is held, that shows whether it answers. How often it may not stays the same.
-                if not self._can_hold() or self._misses >= HOLD_MISSES_ALLOWED:
+                if self._is_silent(moving) or not self._can_hold():     # otherwise holding it shows whether it answers
                     self.link.stopped_answering()
                 if ended:
                     raise PhoneError(f"{e} The {ended} has stopped.") from e
@@ -510,7 +521,7 @@ class LocationService:
                             self._put(place)
                             taken = True
                     except PhoneError:
-                        if self._misses >= (HOLD_MISSES_ALLOWED if holding else MISSES_ALLOWED):
+                        if self._is_silent(move):
                             self._end()
                             if move.kind != "hold":
                                 self.report(f"The iPhone stopped answering, so the {move.kind} stopped.")
