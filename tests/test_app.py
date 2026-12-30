@@ -386,6 +386,24 @@ def test_a_phone_switched_at_the_last_moment_is_not_moved(connected, in_use, mon
     assert yours.sent == []
 
 
+def test_a_schedule_whose_connection_ends_first_says_so(connected, in_use, monkeypatch):
+    """It is for any iPhone, but its time came for the one that was there."""
+    connected.post("/api/schedules", json={**AT_8, "phone": None})
+    location, yours = app.connection.location, Phone()
+    real = location._arrive
+
+    def switch_first(*about, **more):
+        move = real(*about, **more)
+        location.detach(on_purpose=True)
+        in_use("yours", yours)
+        return move
+
+    monkeypatch.setattr(location, "_arrive", switch_first)
+    run_schedules(MONDAY_8)
+    assert yours.sent == [] and len(notices(connected)) == 1
+    assert notices(connected)[0].startswith('The schedule "Work" did not run. The connection to the iPhone ended first')
+
+
 @pytest.mark.parametrize("made", ["for any iPhone", "by an older version"])
 def test_a_schedule_without_a_phone_follows_the_one_in_use(connected, in_use, made):
     if made == "by an older version":

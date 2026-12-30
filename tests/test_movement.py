@@ -12,7 +12,7 @@ import geo
 import location_service
 import outside
 from conftest import Phone
-from errors import LookupFailed, NoPhone, OtherPhone, OutOfDate, PhoneError, Problem, Superseded
+from errors import ConnectionEnded, LookupFailed, NoPhone, OtherPhone, OutOfDate, PhoneError, Problem, Superseded
 
 HOME, PARIS, ROME = (40.0, -74.0), (48.8584, 2.2945), (41.8902, 12.4922)
 STREET = [{"lat": 40.0, "lng": -74.0}, {"lat": 40.01, "lng": -74.0}]  # 1,112 m
@@ -220,7 +220,7 @@ def test_a_reset_is_not_lost_with_a_warp_that_finds_no_phone(service, bridge, mo
         return real(move)
 
     def ask(kind, act):
-        with pytest.raises(NoPhone) as refused:
+        with pytest.raises(NoPhone if kind == "reset" else ConnectionEnded) as refused:
             act()
         said[kind] = str(refused.value)
 
@@ -235,9 +235,118 @@ def test_a_reset_is_not_lost_with_a_warp_that_finds_no_phone(service, bridge, mo
     gone.set()
     for each in asking:
         each.join(5)
-    assert "as soon as you connect it" in said["reset"] and "Plug it in" in said["place"]
+    assert "as soon as you connect it" in said["reset"] and "nothing was changed" in said["place"]
     service.attach(back := Phone(), bridge, "mine")
     assert back.sent == [] and back.cleared == 1
+
+
+@pytest.mark.parametrize("on_purpose", [False, True])
+def test_a_new_warp_does_not_silence_one_from_the_connection_before(service, bridge, on_purpose):
+    """Whoever waits longest does not always go first. The new one replaces only what was asked for its own connection."""
+    said = []
+
+    def ask():
+        try:
+            service.set_location(*PARIS)
+        except Problem as e:
+            said.append(e)
+
+    service.set_location(*HOME)
+    old = threading.Thread(target=ask)
+    real, back = service._turn, Phone()
+    ready, go = threading.Event(), threading.Event()
+
+    def late(move):
+        ready.set()
+        go.wait(5)
+        return real(move)
+
+    service._turn = late
+    old.start()
+    assert ready.wait(5)
+    service._turn = real
+    service.detach(on_purpose)
+    service.attach(back, bridge, "mine")
+    service.set_location(*ROME)
+    go.set()
+    old.join(5)
+    assert [type(e) for e in said] == [ConnectionEnded] and PARIS not in back.sent and near(back.sent[-1], ROME)
+
+
+def test_nothing_more_is_sent_while_a_connection_ends(service, bridge, clock):
+    """The phone is slow with one step of a route. After it the connection goes first, not the next step."""
+    import asyncio
+
+    asked, answer = threading.Event(), threading.Event()
+
+    class Slow(Phone):
+        async def set(self, lat, lon):
+            asked.set()
+            await asyncio.get_running_loop().run_in_executor(None, answer.wait, 5)
+            await super().set(lat, lon)
+
+    slow = Slow()
+    answer.set()
+    service.attach(slow, bridge, "mine")
+    service.start_route(STREET, 5, track=True)
+    clock.settle(service)
+    answer.clear()
+    asked.clear()
+    clock.time += 1
+    assert asked.wait(5)
+    sent = len(slow.sent)
+    ending = threading.Thread(target=service.detach)
+    ending.start()
+    while service._since != float("inf"):
+        time.sleep(0.001)
+    clock.time += 60        # so the next step is due the moment this one is over
+    answer.set()
+    ending.join(5)
+    time.sleep(0.02)
+    assert len(slow.sent) == sent + 1 and moving_now(service) is None
+
+
+def test_nothing_begins_on_a_connection_that_did_not_take_the_place_back(service, bridge):
+    """A Warp waits while the phone is asked to go back to where it was. It never answers, so it was never connected."""
+    service.set_location(*HOME)
+    service.detach()
+    asked, said = [], []
+
+    def warp():
+        try:
+            service.set_location(*PARIS)
+        except Problem as e:
+            said.append(type(e))
+
+    waiting = threading.Thread(target=warp)
+
+    class Deaf(Phone):
+        async def set(self, lat, lon):
+            if not asked:
+                waiting.start()
+                while not waits(service, "place"):
+                    time.sleep(0.001)
+            asked.append((lat, lon))
+            raise OSError("no answer")
+
+    with pytest.raises(PhoneError):
+        service.attach(Deaf(), bridge, "mine")
+    waiting.join(5)
+    assert asked == [HOME] and said == [ConnectionEnded]
+    service.detach()
+    service.attach(back := Phone(), bridge, "mine")
+    service.set_location(*ROME)
+    assert back.sent[:2] == [HOME, ROME]
+
+
+def test_a_pause_belongs_to_its_connection_too(service, bridge, clock):
+    """It would hold a route that was started after it."""
+    service.start_route(STREET, 5)
+    order = location_service.Order()
+    service.detach()
+    service.attach(Phone(), bridge, "mine")
+    with pytest.raises(ConnectionEnded):
+        service.pause_route(True, phone="mine", order=order)
 
 
 def test_a_reset_without_the_phone_is_kept_for_its_return(service, bridge, clock):
@@ -954,7 +1063,7 @@ def test_directions_for_one_phone_never_move_another(service, bridge, monkeypatc
         return points
 
     monkeypatch.setattr(location_service, "find_roads", look)
-    with pytest.raises(Superseded):
+    with pytest.raises(ConnectionEnded):
         service.start_route(STREET, 5)
     clock.run(service, 5)
     assert yours.sent == []
@@ -1175,7 +1284,7 @@ def test_the_running_route_can_be_drawn_again(service, clock):
         service.running_route()
 
 
-def looking_up(service, monkeypatch, meanwhile, ends=None):
+def looking_up(service, monkeypatch, meanwhile, ends=None, phone=None):
     """Start a route, and do something while its roads are being looked up."""
     def look(points, called_off):
         meanwhile()
@@ -1184,7 +1293,7 @@ def looking_up(service, monkeypatch, meanwhile, ends=None):
         return points
 
     monkeypatch.setattr(location_service, "find_roads", look)
-    return service.start_route(STREET, 40, mode="pingpong", vary_speed=True)
+    return service.start_route(STREET, 40, mode="pingpong", vary_speed=True, phone=phone)
 
 
 def test_a_lookup_can_be_seen_by_a_page_that_was_opened_later(service, monkeypatch):
@@ -1235,6 +1344,33 @@ def test_a_lookup_that_was_called_off_fails_without_a_word(service, monkeypatch,
     with pytest.raises(Superseded):
         looking_up(service, monkeypatch, lambda: CALLED_OFF[newer](service), ends=LookupFailed("No road goes there."))
     assert service.status()["lookup"] is None
+
+
+def test_a_start_without_a_phone_leaves_nothing_behind(service, bridge):
+    """It is told at once, so there is nothing to show any more."""
+    service.detach()
+    with pytest.raises(NoPhone):
+        service.start_route(STREET, 5)
+    assert service.status()["lookup"] is None
+    service.attach(Phone(), bridge, "mine")
+    assert service.status()["lookup"] is None
+
+
+def test_a_start_that_was_called_off_stays_silent_after_a_switch(service, bridge, monkeypatch):
+    """First the Stop, or the switch alone. Either way the person knows already when the roads come back."""
+    for stops_first in (True, False):
+        service.attach(Phone(), bridge, "mine")
+        said = []
+
+        def switch():
+            if stops_first:
+                service.stop("route", phone="mine")
+            said.append(service.detach(on_purpose=True))
+            service.attach(Phone(), bridge, "yours")
+
+        with pytest.raises(Superseded):
+            looking_up(service, monkeypatch, switch, phone="mine")
+        assert said == [None if stops_first else "route"] and service.status()["notices"] == []
 
 
 def test_a_failed_lookup_is_gone_after_stop(service, monkeypatch):

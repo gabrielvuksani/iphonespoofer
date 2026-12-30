@@ -23,6 +23,15 @@ class OtherPhone(Problem):
         super().__init__("The iPhone in use is another one now. Nothing was changed. Look at the top right, then try again.")
 
 
+class ConnectionEnded(Problem):
+    """The connection this was given for ended before it began. The person does not know that yet."""
+
+    status = 410
+
+    def __init__(self):
+        super().__init__("The connection to the iPhone ended first, so nothing was changed. Try again once it is connected.")
+
+
 class PhoneError(Problem):
     status = 502
 

@@ -12,6 +12,7 @@ from werkzeug.serving import make_server
 import app
 import geo
 import location_service
+from conftest import Phone
 
 HOME, ROME = {"lat": 40.0, "lon": -74.0}, {"lat": 41.8902, "lon": 12.4922}
 STREET = [{"lat": 48.0, "lng": 2.0}, {"lat": 48.1, "lng": 2.0}]
@@ -272,6 +273,43 @@ def test_the_stop_button_of_a_page_that_was_opened_again_stops_what_is_running(s
         old.do("/api/joystick/stop")
     old.do("/api/joystick/move", direction="n", speed=5, press="1")
     assert Page(server).do("/api/joystick/stop") == 200 and moving() is None
+
+
+OTHERS = {
+    "warp": ("/api/location/set", ROME),
+    "undo": ("/api/location/undo", HOME),
+    "pause": ("/api/route/pause", {}),
+}
+ENDINGS = {"pulled": (False, "mine"), "the same one again": (True, "mine"), "another one": (True, "yours")}
+
+
+@pytest.mark.parametrize("ending", ENDINGS)
+@pytest.mark.parametrize("command", [*KINDS, *OTHERS])
+def test_what_is_still_being_read_ends_with_its_connection(page, phone, bridge, command, ending):
+    """The iPhone is back before the rest of the message is. Nobody asked this connection for it."""
+    page.do("/api/location/set", **{"lat": 40.01, "lon": -74.0})
+    path, body = {**KINDS, **OTHERS}[command]
+    late = page.give(path, **body)
+    late.begin()
+    on_purpose, udid = ENDINGS[ending]
+    app.connection.location.detach(on_purpose)
+    app.connection.location.attach(back := Phone(), bridge, udid)
+    sent, before = len(phone.sent), status()
+    assert late.finish() == (412 if udid == "yours" else 410) and "othing was changed" in late.said["error"]
+    after = status()
+    assert [after[key] for key in ("moving", "location", "lookup", "notices")] == [before[key] for key in ("moving", "location", "lookup", "notices")]
+    assert len(phone.sent) == sent and not went_near(back, (48.0, 2.0)) and not went_near(back, tuple(ROME.values()))
+    if udid == "mine" and command != "pause":
+        again = page.give(path, **body)
+        assert again.finish() == 200, "a new one works at once"
+
+
+def test_a_reset_that_is_still_being_read_reaches_its_iphone(page, bridge):
+    late = page.give("/api/location/clear")
+    late.begin()
+    app.connection.location.detach()
+    app.connection.location.attach(back := Phone(), bridge, "mine")
+    assert late.finish() == 200 and back.cleared == 1 and status()["real"]
 
 
 def test_a_press_that_is_already_over_does_not_begin(page):
