@@ -357,6 +357,8 @@ function renderCooldown(c) {
 
 // ── The phone ────────────────────────────────────────────────
 async function connect(wifi, udid = null) {
+    // Each one waits for the one before it, and enough of them would hold up everything else, also Stop.
+    if (switching) return toast("The app is still connecting. Pick again once that is over.", "error");
     const buttons = [$("btn-connect"), $("btn-connect-wifi")];
     buttons.forEach(b => { b.disabled = true; });
     buttons[wifi ? 1 : 0].classList.add("btn-loading");
@@ -384,8 +386,20 @@ function shortId(udid) { return "\u2026" + udid.slice(-8); }
 async function toggleDeviceMenu() {
     const menu = $("device-dropdown"), badge = $("device-badge");
     if (!menu.classList.contains("hidden")) return closeDeviceMenu();
-    let phones = [], failed = null;
-    try { phones = await ask("iPhones", "/api/devices"); } catch (e) { if (e.skipped) return; failed = e.message; }
+    const text = element("div", "empty-state");
+    text.setAttribute("role", "status"); // read out, because it cannot have the focus
+    menu.replaceChildren(text);
+    menu.classList.remove("hidden");
+    badge.setAttribute("aria-expanded", "true");
+    text.textContent = "Looking for iPhones..."; // that can take a few seconds
+    let phones = [];
+    try {
+        phones = await ask("iPhones", "/api/devices");
+        if (!phones.length) text.textContent = "No devices found";
+    } catch (e) {
+        if (!e.skipped) text.textContent = e.message;
+    }
+    if (!phones.length) return;
     menu.replaceChildren(...phones.map(phone => {
         const option = element("button", "device-option");
         option.append(element("span", "mono", "iPhone " + shortId(phone.udid)),
@@ -402,14 +416,7 @@ async function toggleDeviceMenu() {
         });
         return option;
     }));
-    menu.classList.remove("hidden");
-    if (!phones.length) {
-        const text = element("div", "empty-state", failed || "No devices found");
-        text.setAttribute("role", "status"); // read out, because it cannot have the focus
-        menu.append(text);
-    }
-    badge.setAttribute("aria-expanded", "true");
-    menu.querySelector("button")?.focus();
+    menu.querySelector("button").focus();
 }
 
 function closeDeviceMenu() {
@@ -1230,7 +1237,7 @@ function onKeyDown(e) {
 /** The list that is on the screen or on its way, if any. As long as there is one no key steers, wherever the focus is. */
 function openList() {
     const menu = $("device-dropdown"), results = $("search-results");
-    if (asking.iPhones || !menu.classList.contains("hidden")) return menu;
+    if (!menu.classList.contains("hidden")) return menu;
     return searchTimer || asking.search || results.classList.contains("visible") ? results : null;
 }
 
