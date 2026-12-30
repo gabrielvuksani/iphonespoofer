@@ -1197,13 +1197,14 @@ function setUpSteering() {
 }
 
 /** The one place that says which key counts, in front of all others that listen: one that was down when everything was let go
-    does nothing until it is pressed anew, wherever the focus is by then. Only Tab goes on, or it would end at the search box. */
+    does nothing until it is pressed anew, wherever the focus is by then. Only Tab goes on, or it would end at the search box.
+    And Enter counts once, however long it is held, or it would pick, open and search again and again. */
 function countKey(e) {
     const key = e.key.toLowerCase();
     if (!e.repeat) {
         if (e.metaKey || e.ctrlKey || e.altKey) letGo(); // a Mac does not report letters released while Cmd is down
         heldKeys.set(key, null);
-    } else if (!heldKeys.has(key) && key !== "tab") {
+    } else if (key === "enter" || !heldKeys.has(key) && key !== "tab") {
         e.preventDefault();
         e.stopImmediatePropagation();
     }
