@@ -127,8 +127,8 @@ const PAGE = String(Math.random());
 let turn = 0;
 async function command(path, body, { phone = shown?.target ?? null, given = ++turn, signal } = {}) {
     const answer = await post(path, { ...body, phone, page: PAGE, turn: given }, signal);
-    // Whatever moves the phone ends a start that was asked for before it, and so does its Stop. A later start goes on.
-    if (starting?.given < given && /location|start|move|route.stop/.test(path)) starting = null;
+    // Whatever moves the phone ends a start that was asked for before it, and so do its Stop and a switch. A later start goes on.
+    if (starting?.given < given && /location|start|move|route.stop|connect/.test(path)) starting = null;
     return answer;
 }
 
@@ -302,6 +302,7 @@ function renderRoute(state, before) {
         $("route-pct").textContent = percent;
         $("status-route-text").textContent = now.left_km.toFixed(1) + " km | " + Math.ceil(now.left_km / now.speed_kmh * 60) + " min | " + percent;
     }
+    if (!state.phone.connected || state.target !== before?.target) starting = null; // it was for a connection that is over
     if (!starting && (lookingUp() ? state.lookup.id !== route.id : running && !(now.id === route.id && route.path))) showCurrentRoute();
     const failed = before?.lookup && !before.lookup.error && state.lookup?.id === before.lookup.id && state.lookup.error;
     if (failed && !lookupsHere.has(state.lookup.id)) toast(failed, "error");
@@ -327,7 +328,7 @@ async function connect(wifi, udid = null) {
     $("connect-status").textContent = wifi ? "Looking for your iPhone on WiFi..." : "Looking for your iPhone...";
     switching = true;
     try {
-        const phone = await post("/api/device/connect", { wifi, udid });
+        const phone = await command("/api/device/connect", { wifi, udid });
         told = null; // also when it is the same one again
         tellConnection(phone, phone.stopped);
     } catch (e) {
