@@ -1205,7 +1205,8 @@ function setUpSteering() {
     onClick("btn-joy-stop", () => { letGo(); return command("/api/joystick/stop"); });
     document.addEventListener("keydown", countKey, true);
     document.addEventListener("keyup", e => { if (heldKeys.delete(e.key.toLowerCase())) steer(); });
-    document.addEventListener("focusin", e => { if (fieldAt(e.target)) letGo(); }); // from here on the keys are for that
+    // From here on the keys are for that field. Not "focusin", because Safari sends none when Tab goes to a time.
+    document.addEventListener("focus", () => { if (fieldAt(document.activeElement)) letGo(); }, true);
     window.addEventListener("blur", letGo);
     setInterval(sayStillHeld, STILL_HELD_EVERY);
 }
