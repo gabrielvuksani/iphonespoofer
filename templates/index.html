@@ -131,11 +131,14 @@
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
         </button>
         <button id="btn-shortcuts" class="teleport-btn" aria-label="Keyboard shortcuts" title="Keyboard shortcuts">?</button>
-        <button id="device-badge" type="button" aria-expanded="false" aria-controls="device-dropdown" title="Pick an iPhone">
-            <span id="device-dot" class="dot"></span>
-            <span id="device-label">Connecting...</span>
-            <span id="dev-conn" class="conn-badge hidden"></span>
-        </button>
+        <div class="device-picker">
+            <button id="device-badge" type="button" aria-expanded="false" aria-controls="device-dropdown" title="Pick an iPhone">
+                <span id="device-dot" class="dot"></span>
+                <span id="device-label">Connecting...</span>
+                <span id="dev-conn" class="conn-badge hidden"></span>
+            </button>
+            <div id="device-dropdown" class="hidden"></div>
+        </div>
     </div>
 </div>
 
@@ -439,9 +442,6 @@
         </ul>
     </div>
 </dialog>
-
-<!-- ═══ Multi-device dropdown ═══ -->
-<div id="device-dropdown" class="hidden"></div>
 
 <!-- ═══ Map ═══ -->
 <div id="map"></div>

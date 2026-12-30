@@ -19,6 +19,7 @@ let coordFormat = localStorage.getItem("coord_fmt") || "dd";
 let lightTheme = localStorage.getItem("theme") === "light";
 let searchTimer = null;
 let searchTurn = 0;             // only the newest search may show what it found
+let menuTurn = 0;               // and the menu of iPhones only opens while someone waits for it
 
 const NEW_YORK = [40.7128, -74.006];
 
@@ -144,6 +145,14 @@ async function attempt(action) {
 
 function onClick(id, action) { $(id).addEventListener("click", () => attempt(action)); }
 
+/** What lies over the page closes when the focus leaves it, or it would cover what comes next. A press inside is no way
+    out, so all of it can have the focus: text never has it, and Safari gives buttons none. */
+function closeWhenLeft(around, close) {
+    around.tabIndex = -1;
+    around.addEventListener("focusout", e => { if (!around.contains(e.relatedTarget)) close(); });
+    window.addEventListener("blur", close); // when the whole window loses it, Safari tells only the window
+}
+
 // ── Start ────────────────────────────────────────────────────
 document.addEventListener("DOMContentLoaded", () => {
     document.body.classList.toggle("light", lightTheme);
@@ -176,6 +185,7 @@ document.addEventListener("DOMContentLoaded", () => {
     $("btn-connect").addEventListener("click", () => connect(false));
     $("btn-connect-wifi").addEventListener("click", () => connect(true));
     $("device-badge").addEventListener("click", toggleDeviceMenu);
+    closeWhenLeft($("device-badge").parentElement, closeDeviceMenu);
 
     $("btn-theme").addEventListener("click", toggleTheme);
     $("btn-coord-fmt").addEventListener("click", toggleCoordFormat);
@@ -215,7 +225,7 @@ document.addEventListener("DOMContentLoaded", () => {
     document.addEventListener("keydown", onKeyDown);
     document.addEventListener("click", e => {
         if (!e.target.closest(".search-container")) endSearch();
-        if (!e.target.closest("#device-badge, #device-dropdown")) closeDeviceMenu();
+        if (!e.target.closest(".device-picker")) closeDeviceMenu();
     });
 
     startMap();
@@ -292,6 +302,7 @@ function renderRoute(state, before) {
     show("btn-route-resume", running && now.paused);
     show("route-progress", running);
     show("status-route", running);
+    if (!state.phone.connected || state.target !== before?.target) starting = null; // it was for a connection that is over
     if (starting?.lookup && !running && state.lookup?.id !== starting.lookup) starting = null; // called off elsewhere, as by a schedule
     if (starting && state.lookup && !state.lookup.error) lookupsHere.add(starting.lookup = state.lookup.id);
     showSpeed();
@@ -302,7 +313,6 @@ function renderRoute(state, before) {
         $("route-pct").textContent = percent;
         $("status-route-text").textContent = now.left_km.toFixed(1) + " km | " + Math.ceil(now.left_km / now.speed_kmh * 60) + " min | " + percent;
     }
-    if (!state.phone.connected || state.target !== before?.target) starting = null; // it was for a connection that is over
     if (!starting && (lookingUp() ? state.lookup.id !== route.id : running && !(now.id === route.id && route.path))) showCurrentRoute();
     const failed = before?.lookup && !before.lookup.error && state.lookup?.id === before.lookup.id && state.lookup.error;
     if (failed && !lookupsHere.has(state.lookup.id)) toast(failed, "error");
@@ -346,8 +356,10 @@ function shortId(udid) { return "\u2026" + udid.slice(-8); }
 async function toggleDeviceMenu() {
     const menu = $("device-dropdown"), badge = $("device-badge");
     if (!menu.classList.contains("hidden")) return closeDeviceMenu();
+    const turn = ++menuTurn;
     let phones;
     try { phones = await get("/api/devices"); } catch (e) { return toast(e.message, "error"); }
+    if (turn !== menuTurn) return;
     menu.replaceChildren(...phones.map(phone => {
         const option = element("button", "device-option");
         option.append(element("span", "mono", "iPhone " + shortId(phone.udid)),
@@ -365,15 +377,13 @@ async function toggleDeviceMenu() {
         return option;
     }));
     if (!phones.length) menu.append(element("div", "empty-state", "No devices found"));
-    const box = badge.getBoundingClientRect();
-    menu.style.top = (box.bottom + 4) + "px";
-    menu.style.right = (window.innerWidth - box.right) + "px";
     menu.classList.remove("hidden");
     badge.setAttribute("aria-expanded", "true");
     menu.querySelector("button")?.focus();
 }
 
 function closeDeviceMenu() {
+    menuTurn++;
     show("device-dropdown", false);
     $("device-badge").setAttribute("aria-expanded", "false");
 }
@@ -638,12 +648,7 @@ function setUpSearch() {
         if (input.value.trim().length > 1) searchTimer = setTimeout(() => search(false), 250);
     });
     input.addEventListener("focus", () => box.classList.toggle("visible", box.children.length > 0));
-    // Tab leads out of it, and the list would lie over what comes next. A press on a row is no way out, but looks like one,
-    // because Safari gives buttons no focus. When the whole window loses it, Safari tells only the window.
-    input.parentElement.addEventListener("focusout", e => {
-        if (!e.currentTarget.contains(e.relatedTarget) && !box.matches(":active")) endSearch();
-    });
-    window.addEventListener("blur", endSearch);
+    closeWhenLeft(input.parentElement, endSearch);
     input.addEventListener("keydown", e => {
         const current = box.querySelector(".highlighted");
         if (e.key === "ArrowDown" || e.key === "ArrowUp") {
