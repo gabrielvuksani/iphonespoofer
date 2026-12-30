@@ -17,6 +17,8 @@ import sys
 import threading
 import time
 from concurrent.futures import Future
+from contextlib import contextmanager
+from urllib.parse import urlsplit
 
 import psutil
 import requests as http_requests
@@ -164,7 +166,36 @@ def run_tunneld_directly():
     sys.stdout = sys.stdout or open(os.devnull, "w", encoding="utf-8")
     sys.stderr = sys.stderr or open(os.devnull, "w", encoding="utf-8")
     from pymobiledevice3.cli.remote import cli
-    cli(args=["tunneld"], standalone_mode=False)
+    with _only_for_this_computer():
+        cli(args=["tunneld"], standalone_mode=False)
+
+
+@contextmanager
+def _only_for_this_computer():
+    """The library's server answers whatever name it is asked by. So a website could give its own name the address of this
+    computer, read which iPhones are here and end the tunnel. This lets in only the names this computer has for itself."""
+    import uvicorn
+    from starlette.middleware.trustedhost import TrustedHostMiddleware
+    run, port, is_checked, is_over = uvicorn.run, urlsplit(TUNNELD_URL).port, False, False
+
+    def run_checked(app, **about):
+        nonlocal is_checked
+        is_checked = True
+        run(TrustedHostMiddleware(app, allowed_hosts=["127.0.0.1", "localhost"]), **about)
+
+    def look(event, about):
+        """Python says beforehand when anything takes a port. If an update of the library starts its server in another way,
+        it does not get this one."""
+        if event == "socket.bind" and not (is_checked or is_over) and about[1][1:2] == (port,):
+            sys.exit("The tunnel's server does not start without its check of who asks. This version of pymobiledevice3 "
+                     "starts it in a new way, so the app needs an update.")
+
+    uvicorn.run = run_checked
+    sys.addaudithook(look)      # nothing can take it away again, so it knows when this is over
+    try:
+        yield
+    finally:
+        uvicorn.run, is_over = run, True
 
 
 def close_prompt():

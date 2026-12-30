@@ -2,6 +2,7 @@ import contextlib
 import http.server
 import io
 import os
+import socket
 import subprocess
 import sys
 import threading
@@ -146,6 +147,98 @@ def test_quitting_closes_an_open_password_prompt(tunnel, monkeypatch):
     began = time.monotonic()
     tunnel_service.close_prompt()
     assert prompt.poll() is not None and time.monotonic() - began < 2
+
+
+# ── Only this computer's own names reach the tunnel ────────────
+#
+# The library's real server in a process of its own. It looks for no iPhone, so it needs no admin rights and finds none.
+
+REAL = """
+import sys, tunnel_service
+from pymobiledevice3.cli import remote
+from pymobiledevice3.tunneld.server import TunneldRunner
+port = int(sys.argv[1])
+tunnel_service.TUNNELD_URL = f"http://127.0.0.1:{port}"
+remote.cli = lambda args, standalone_mode: TunneldRunner.create(
+    "127.0.0.1", port, usb_monitor=False, wifi_monitor=False, usbmux_monitor=False, mobdev2_monitor=False)
+tunnel_service.run_tunneld_directly()
+"""
+# What an update of the library could do instead.
+OTHERWISE = {
+    "uvicorn, another way": "import uvicorn; uvicorn.Server(uvicorn.Config(app, host='127.0.0.1', port=port)).run()",
+    "asyncio": "import asyncio; loop = asyncio.new_event_loop(); loop.run_until_complete(loop.create_server(asyncio.Protocol, '127.0.0.1', port)); loop.run_forever()",
+    "another server": "import http.server; http.server.HTTPServer(('127.0.0.1', port), http.server.BaseHTTPRequestHandler).serve_forever()",
+}
+
+
+@pytest.fixture
+def server():
+    """Runs this, which gets a free port. Gives back the port and the process."""
+    started = []
+
+    def start(script):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        p = subprocess.Popen([sys.executable, "-B", "-c", script, str(port)], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        started.append(p)
+        return port, p
+
+    yield start
+    for p in started:
+        p.kill()
+        p.communicate(timeout=10)
+
+
+def ask(port, host, path="/", **headers):
+    """The first line of the answer, or None while nobody listens."""
+    headers = headers or {"Connection": "close"}
+    lines = [f"GET {path} HTTP/1.1", f"Host: {host}", *(f"{name.replace('_', '-')}: {value}" for name, value in headers.items())]
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+            s.sendall(("\r\n".join(lines) + "\r\n\r\n").encode())
+            return s.makefile("rb").readline().decode()
+    except ConnectionRefusedError:
+        return None
+
+
+def test_only_this_computers_own_names_reach_the_real_tunnel_server(server, monkeypatch):
+    """A website can give its own name the address of this computer. Then its requests look like the app's own, apart from
+    that name. They could read which iPhones are here, and end the tunnel."""
+    port, tunnel = server(REAL)
+    give_up = time.monotonic() + 20
+    while ask(port, f"127.0.0.1:{port}") is None:
+        assert tunnel.poll() is None and time.monotonic() < give_up, "it did not start"
+        time.sleep(0.05)
+    monkeypatch.setattr(tunnel_service, "TUNNELD_URL", f"http://127.0.0.1:{port}")
+    assert tunnel_service.is_tunneld_running(), "the app's own way to ask"
+    assert " 200 " in ask(port, f"localhost:{port}")
+    websocket = {"Upgrade": "websocket", "Connection": "Upgrade", "Sec_WebSocket_Version": "13", "Sec_WebSocket_Key": "dGhlIHNhbXBsZSBub25jZQ=="}
+    for host in (f"evil.example:{port}", "evil.example", f"127.0.0.1.evil.example:{port}", f"localhost.evil.example:{port}"):
+        for path in ("/", "/hello", "/clear_tunnels", "/cancel?udid=x", "/shutdown"):
+            assert " 400 " in ask(port, host, path), (host, path)
+        assert " 400 " in ask(port, host, "/connect/x/1", **websocket), "a websocket too"
+    assert " 400 " not in ask(port, f"127.0.0.1:{port}", "/connect/x/1", **websocket), "while the app's own is let in"
+    assert tunnel.poll() is None and tunnel_service.is_tunneld_running(), "nobody could end it"
+
+
+@pytest.mark.parametrize("way", OTHERWISE)
+def test_a_server_that_starts_without_the_check_does_not_start(server, way):
+    """The check is put around what the library hands to uvicorn.run. Should that ever change, the tunnel says so."""
+    port, tunnel = server(f"""
+import sys, tunnel_service
+from pymobiledevice3.cli import remote
+port = int(sys.argv[1])
+tunnel_service.TUNNELD_URL = f"http://127.0.0.1:{{port}}"
+async def app(scope, receive, send): pass
+def cli(args, standalone_mode):
+    {OTHERWISE[way]}
+remote.cli = cli
+tunnel_service.run_tunneld_directly()
+""")
+    said, _ = tunnel.communicate(timeout=20)
+    assert tunnel.returncode and "does not start without its check" in said, said
+    assert ask(port, "127.0.0.1") is None
 
 
 # ── The tunnel ends with the app it belongs to ─────────────────
