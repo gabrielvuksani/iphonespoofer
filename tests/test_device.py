@@ -3,10 +3,12 @@
 import asyncio
 import threading
 import time
+import types
 
 import pytest
 import requests
 
+import device_manager
 import location_service
 import tunnel_service
 from conftest import Phone
@@ -684,6 +686,21 @@ def test_closing_lets_go_of_the_phone_and_the_tunnel(link, monkeypatch):
         link.location.set_location(1, 2)
 
 
+@pytest.mark.parametrize("moment", ["it is there", "it takes its place back"])
+def test_closing_while_a_phone_is_being_connected_does_not_trip(link, monkeypatch, moment):
+    monkeypatch.setattr(tunnel_service, "close_prompt", lambda: None)
+    thing, name = (link.devices, "connect") if moment == "it is there" else (link.location, "attach")
+    real = getattr(thing, name)
+
+    def then_close(*args):
+        real(*args)
+        link.close()
+
+    monkeypatch.setattr(thing, name, then_close)
+    link.connect(udid="mine")
+    assert link.location._simulator is None and link.phones[USB["address"]].sent == []
+
+
 def test_a_refused_password_is_reported(link, monkeypatch):
     def refused():
         raise TunnelError("The admin prompt was not accepted.")
@@ -721,13 +738,25 @@ def test_a_password_refused_at_the_start_is_shown(link, monkeypatch):
     ("", None),
 ])
 def test_the_connection_is_only_named_when_it_is_known(monkeypatch, name, expected):
-    import types
-
-    import device_manager
-
     listed = {"mine": [{"interface": name, "tunnel-address": "fd00::1", "tunnel-port": 1}]}
     monkeypatch.setattr(device_manager.http_requests, "get", lambda *a, **kw: types.SimpleNamespace(json=lambda: listed))
     assert device_manager.DeviceManager._list_tunnels()[0]["type"] == expected
+
+
+@pytest.mark.parametrize("answer", [
+    [], None, 5, "ready", ["mine"], {"mine": 5}, {"mine": None}, {"mine": {"tunnel-address": "fd00::1"}}, {"mine": [5]}, {"mine": [None]},
+    {"mine": [{"interface": None, "tunnel-address": "fd00::1", "tunnel-port": 1}]}, {"error": "not found"},
+], ids=str)
+def test_the_tunnel_of_another_program_counts_as_none(monkeypatch, answer):
+    """It can sit on the same port and answer in any shape. The app goes on looking."""
+    monkeypatch.setattr(tunnel_service, "ensure_tunnel", lambda: None)
+    monkeypatch.setattr(device_manager.http_requests, "get", lambda *a, **kw: types.SimpleNamespace(json=lambda: answer))
+    c = Connection()
+    for _ in range(4):
+        c.check()
+    assert c.devices.look() == [] and c.devices.get_all_devices() == []
+    with pytest.raises(NoPhone, match="No iPhone found"):
+        c.connect(retries=1)
 
 
 UNKNOWN = {"type": None, "address": "fd00::4", "port": 4}

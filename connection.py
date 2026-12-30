@@ -52,13 +52,15 @@ class Connection:
         """It counts as connected once it has its place back, because only then can it be used."""
         self._may_retry = False
         self.devices.connect(wifi, udid, retries)
+        if self._closed.is_set():
+            return
+        about = self.devices.info()     # now, because close() can let go of it while its place is set
         try:
-            if not self._closed.is_set():
-                self.location.attach(self.devices.simulator, self.devices.bridge, self.devices.wanted)
+            self.location.attach(self.devices.simulator, self.devices.bridge, self.devices.wanted)
         except PhoneError as e:
             self._let_go()
             raise PhoneError("The iPhone did not answer. Unlock it, check the connection, and press Connect.") from e
-        self._now = {**self.devices.info(), "connected": True, "lost": False}
+        self._now = {**about, "connected": True, "lost": False}
 
     def _let_go(self):
         self.location.detach()

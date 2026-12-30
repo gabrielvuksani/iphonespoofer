@@ -17,6 +17,7 @@ import tunnel_service
 from errors import NoPhone, PhoneError
 
 FAILED_LOOKS_ALLOWED = 2    # in a row, before a silent tunnel counts as gone
+NO_LIST = (http_requests.RequestException, ValueError, KeyError, TypeError, AttributeError)     # no answer, or one from another program
 
 
 def connection_type(interface):
@@ -102,7 +103,7 @@ class DeviceManager:
         """The tunnels in sight, or None when it is too early to say."""
         try:
             tunnels = self._list_tunnels()
-        except (http_requests.RequestException, ValueError, KeyError):
+        except NO_LIST:
             self._failed_looks += 1
             return None if self._failed_looks <= FAILED_LOOKS_ALLOWED else []
         self._failed_looks = 0
@@ -117,7 +118,7 @@ class DeviceManager:
                 time.sleep(delay)
             try:
                 tunnels = self._list_tunnels(timeout=5)
-            except (http_requests.RequestException, ValueError, KeyError) as e:
+            except NO_LIST as e:
                 print(f"  [{attempt + 1}/{retries}] Waiting for tunnel... ({e})")
                 continue
             found = [t for t in tunnels if udid in (None, t["udid"])]
