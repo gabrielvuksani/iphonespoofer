@@ -6,6 +6,9 @@ One that was replaced before it began counts as never given.
 The model says beforehand how each command is answered, what the phone gets and what is moving in the end. The app
 then plays the same script with real threads. Nothing is left to timing: the phone and the road service answer when
 the script says so, and time stands still, so places do not drift and routes do not walk on.
+
+With two windows a late message can make their order go round in a circle. Then its place in line decides: it goes
+right before the first one there that was given after it.
 """
 
 import random
@@ -65,7 +68,7 @@ class Model:
         self.stopped = False    # and whether what it starts was stopped meanwhile
         self.had_turn = []      # what began, and what was refused because it came too late
         self.stops = []         # those that nothing from the same window has followed yet
-        self.stopped_ones = []
+        self.ended = []         # by a Stop, for the check of the model itself
         self.sent = []          # what the phone took
         self.arrivals = 0
 
@@ -131,7 +134,7 @@ class Model:
             self.refused = None
         here = [c for c in (*self._pending(), self.moving, self.at_phone if not self.stopped else None) if c and c.kind == stop.stops]
         ended = [c for c in here if stop.is_stop_of(c)]
-        self.stopped_ones += ended
+        self.ended += ended
         for c in ended:
             if c in self.line:
                 self._skip(c)
@@ -139,9 +142,8 @@ class Model:
                 self.moving = None
             else:
                 self.stopped = True
-        # It did what it had to. Only when it ended nothing and a newer one is there, nobody may say that it stopped.
-        command_is_over = not ended and any(c.is_after(stop) for c in here)
-        stop.answer = SKIPPED if command_is_over else DONE
+        # A Stop always does its work. Only when there was none and a newer one goes on, nobody may say that it stopped.
+        stop.answer = SKIPPED if not ended and any(c.is_after(stop) for c in here) else DONE
 
     def _pending(self):
         return [c for c in self.line if c not in self.no_road]
@@ -577,7 +579,7 @@ def test_the_model_keeps_its_own_rule():
                 simple._act(command)
             elif command.kind != "reset":
                 simple.real = False
-        if simple.moving in model.stopped_ones:
+        if simple.moving in model.ended:
             simple.moving = None
         assert simple.state() == {**model.state(), "lookup": None}, seed
         for command in model.had_turn:
