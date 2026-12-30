@@ -1023,8 +1023,9 @@ async function exportGPX() {
 function radius() { return parseFloat($("wander-radius").value); }
 
 async function startWander() {
-    await command("/api/wander/start", { ...chosenPlace(), radius: radius(), speed: speed() });
-    toast("Wandering within " + radius() + " m");
+    const within = radius();
+    await command("/api/wander/start", { ...chosenPlace(), radius: within, speed: speed() });
+    toast("Wandering within " + within + " m");
 }
 
 async function makeCircle() {
