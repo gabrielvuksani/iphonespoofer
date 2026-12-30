@@ -23,9 +23,11 @@ class State(NamedTuple):
     @property
     def notices(self):
         """While anyone connects, nothing says to press Connect or why it did not work before. If that changes nothing, it
-        is there again afterwards."""
+        is there again afterwards. The page has to know which ones these are, because it hears of its own press first."""
         is_old = self.attempts and self.stage != "again"
-        return [{"id": self.id, "text": self.message, "type": "error"}] if self.message and not is_old else []
+        if not self.message or is_old:
+            return []
+        return [{"id": self.id, "text": self.message, "type": "error", "about": "connection"}]
 
 
 def _again(phone=None):

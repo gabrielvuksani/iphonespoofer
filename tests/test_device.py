@@ -13,7 +13,7 @@ import location_service
 import tunnel_service
 from conftest import Phone
 from connection import Connection
-from errors import NoPhone, PhoneError, Problem, TunnelError
+from errors import NoPhone, PhoneError, Problem, StillConnecting, TunnelError
 
 USB = {"type": "USB", "address": "fd00::1", "port": 1}
 WIFI = {"type": "WiFi", "address": "fd00::2", "port": 2}
@@ -685,7 +685,7 @@ STARTED = {
 @pytest.mark.parametrize("how", ["pressed", "by itself"])
 @pytest.mark.parametrize("takes_it", [True, False])
 def test_a_phone_that_is_being_connected_is_not_there_yet(link, monkeypatch, takes_it, how, lets_go):
-    """What someone presses meanwhile hears that there is none. When it fails, nothing was waiting for it, so nothing was
+    """What someone presses meanwhile hears that the app is still at it. When it fails, nothing was waiting for it, so nothing was
     interrupted, whoever gets the lock first."""
     monkeypatch.setattr(location_service, "find_roads", lambda points, called_off: points)
     go_on, real = being_connected(link, how, takes_it), link._let_go
@@ -696,7 +696,7 @@ def test_a_phone_that_is_being_connected_is_not_there_yet(link, monkeypatch, tak
         thread.join(1)
     before = [list(said) for _, said in given]
     told = go_on()
-    assert before == [[NoPhone]] * len(STARTED)
+    assert before == [[StillConnecting]] * len(STARTED)
     assert told == ([] if takes_it else ["The iPhone did not answer. Unlock it, check the connection, and press Connect."])
     assert link.info()["connected"] == takes_it and link.location.status()["moving"] is None
     if takes_it:

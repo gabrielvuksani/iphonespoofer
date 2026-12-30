@@ -6,9 +6,8 @@ let phoneMarker = null, marker = null;
 let chosen = false;             // the boxes hold a place someone is choosing, not where the iPhone is
 let shown = null;               // the last status from the app
 let statusTurn = 0;             // a status asked for before something changed is out of date
+let newestLook = 0;             // the last one that was asked for
 let statusTimer = null;
-let told = null;                // the last connection the person heard about
-let switching = false;          // this page is connecting an iPhone, and says itself how that ends
 let route = { id: null, points: [], track: false, path: null, distance: null };
 let starting = null;            // the start this page asked for, until it has an answer or something newer called it off
 let lookupsHere = new Set();    // the lookups this page asked for, so it hears itself how they end
@@ -68,11 +67,18 @@ function choose(buttons, chosen) {
     });
 }
 
-function toast(message, type = "success") {
+/** A message goes by itself. Only one that says what to do once it is closed stays until then. */
+function toast(message, type = "success", closed = null) {
     const el = element("div", "toast " + type, message);
+    if (closed) {
+        const close = element("button", "hud-panel-close", "\u00D7");
+        close.setAttribute("aria-label", "Close message");
+        close.addEventListener("click", () => { el.remove(); closed(); });
+        el.append(close);
+    } else setTimeout(() => { el.classList.add("out"); setTimeout(() => el.remove(), 300); }, type === "success" ? 3000 : 6000);
     $("toasts").appendChild(el);
     el.scrollIntoView({ block: "nearest" }); // there can be many that nobody has closed yet
-    setTimeout(() => { el.classList.add("out"); setTimeout(() => el.remove(), 300); }, type === "success" ? 3000 : 6000);
+    return el;
 }
 
 /** What happened while nobody was pressing anything stays until it is closed, or until it is solved. The app keeps the list. */
@@ -81,14 +87,8 @@ function showNotices(notices) {
         if (!notices.some(n => String(n.id) === el.dataset.notice)) el.remove();
     });
     if (document.querySelector("dialog[open]")) return; // behind it nobody would see them
-    for (const notice of notices.filter(n => !document.querySelector(`.toast[data-notice="${n.id}"]`))) {
-        const el = element("div", "toast " + notice.type, notice.text), close = element("button", "hud-panel-close", "\u00D7");
-        el.dataset.notice = notice.id;
-        close.setAttribute("aria-label", "Close message");
-        close.addEventListener("click", () => { el.remove(); attempt(() => remove("/api/notices/" + notice.id)); });
-        el.append(close);
-        $("toasts").appendChild(el);
-    }
+    for (const notice of notices.filter(n => !document.querySelector(`.toast[data-notice="${n.id}"]`)))
+        toast(notice.text, notice.type, () => attempt(() => remove("/api/notices/" + notice.id))).dataset.notice = notice.id;
 }
 
 /** Talk to the app. Throws, in words for the person, unless it said yes. */
@@ -110,6 +110,7 @@ async function request(method, path, body, signal) {
         const error = new Error(data.error || "Something went wrong. Try again.");
         error.answered = true;
         error.skipped = answer.status === 409; // something newer took over, so there is nothing to tell
+        error.onlyWhile = data.only_while; // what the connection has to be like for this to be true
         throw error;
     }
     return data;
@@ -179,9 +180,15 @@ async function attempt(action) {
     try {
         await action();
     } catch (e) {
-        if (!e.skipped) toast(e.message, "error");
+        sayWhy(e);
     }
     refresh();
+}
+
+function sayWhy(e) {
+    if (e.skipped) return;
+    if (e.onlyWhile) tell(e.message, "error", now => now.is === e.onlyWhile);
+    else toast(e.message, "error");
 }
 
 function onClick(id, action) { $(id).addEventListener("click", () => attempt(action)); }
@@ -278,22 +285,25 @@ document.addEventListener("DOMContentLoaded", () => {
 
 // ── What the app is doing ────────────────────────────────────
 async function refresh() {
-    const turn = ++statusTurn;
+    const turn = newestLook = ++statusTurn;
+    clearTimeout(statusTimer);
     try {
         const state = await get("/api/status");
         if (turn === statusTurn) render(state);
     } catch (e) {
         console.warn(e);
+        if (ownPress?.answer) { ownPress.isOver = true; drawConnection(); } // then it has to do without
     }
-    clearTimeout(statusTimer);
-    statusTimer = setTimeout(refresh, shown?.moving || lookingUp() ? 500 : 1500);
+    if (turn !== newestLook) return; // the one that was asked for after this goes on
+    statusTimer = setTimeout(refresh, turn !== statusTurn ? 0 : shown?.moving || lookingUp() ? 500 : 1500);
 }
 
 function render(state) {
     const before = shown, was = before?.location, now = state.location;
     shown = state;
     if (!before && state.moving) setSpeed(state.speed_kmh);
-    renderPhone(state.phone);
+    if (ownPress?.answer) ownPress.isOver = true; // this status is from after it
+    drawConnection();
     if (now && (now.lat !== was?.lat || now.lon !== was?.lon)) {
         if (!before) map.setView([now.lat, now.lon]);
         else if (followMode && state.moving) map.panTo([now.lat, now.lon], { animate: true, duration: 0.3 });
@@ -305,45 +315,6 @@ function render(state) {
     renderRoute(state, before);
     showPlaces();
     renderCooldown(state.cooldown);
-    showNotices(state.notices);
-}
-
-function renderPhone(phone) {
-    const type = phone.connected ? phone.connection_type || "Connected" : "", settled = phone.connected && !phone.connecting;
-    $("device-dot").classList.toggle("connected", settled);
-    $("device-label").textContent = phone.connecting ? "Connecting..." : phone.connected ? phone.name : "No device";
-    $("dev-conn").textContent = $("status-conn-text").textContent = type;
-    $("dev-conn").className = "conn-badge " + type.toLowerCase();
-    show("dev-conn", settled);
-    show("status-connection", phone.connected);
-    show("device-info-compact", phone.connected);
-    show("setup-guide", !phone.connected);
-    $("dev-ios").textContent = phone.ios_version || "";
-    $("dev-model").textContent = phone.model || "";
-    $("dev-udid").textContent = phone.udid ? shortId(phone.udid) : "";
-    $("dev-udid").title = phone.udid || "";
-    if (switching) return;
-    if (phone.connecting) forgetFailure();
-    tellConnection(phone);
-}
-
-/** Why it did not work before is no help while anyone connects. */
-function forgetFailure() {
-    const line = $("connect-status");
-    document.querySelectorAll(".toast:not([data-notice])").forEach(el => { if (el.textContent === line.textContent) el.remove(); });
-    line.textContent = "";
-}
-
-/** Say when an iPhone comes or goes. A switch is one message, with what it stopped, or why it failed. It is no disconnect,
-    also not in a window where nobody asked for it. */
-function tellConnection(phone, stopped = null) {
-    const now = phone.connected ? phone.udid + phone.connection_type : null;
-    if (now && now !== told) {
-        $("connect-status").textContent = "";
-        toast("iPhone connected" + (phone.connection_type ? " (" + phone.connection_type + ")" : "") + (stopped ? ". The " + stopped + " stopped." : ""));
-    }
-    if (!now && told && phone.lost) toast("The iPhone disconnected", "error");
-    told = now;
 }
 
 function renderRoute(state, before) {
@@ -380,29 +351,82 @@ function renderCooldown(c) {
     $("status-dot").classList.toggle("connected", !c.active);
 }
 
-// ── The phone ────────────────────────────────────────────────
+// ── The connection ───────────────────────────────────────────
+// All that the page says about it is drawn in one place, drawConnection(), from two things: the last status, and what this
+// window's own press on Connect waits for or was told. Nothing else writes there. While anyone connects, it says only that.
+let ownPress = null;            // { wifi } while it waits, then also its answer. It is over with the next status, so both are drawn at once
+let toldOf = null;              // the connection that this window has said is there
+let news = [];                  // what it said about the connection, and for how long that is true
+let menuText = "", menuFailed = false; // what the open list of iPhones says while it has no rows, and whether it cannot be read
+
 async function connect(wifi, udid = null) {
     // Each one waits for the one before it, and enough of them would hold up everything else, also Stop.
-    if (switching) return toast("The app is still connecting. Pick again once that is over.", "error");
-    const buttons = [$("btn-connect"), $("btn-connect-wifi")];
-    buttons.forEach(b => { b.disabled = true; });
-    buttons[wifi ? 1 : 0].classList.add("btn-loading");
-    forgetFailure();
-    $("connect-status").textContent = wifi ? "Looking for your iPhone on WiFi..." : "Looking for your iPhone...";
-    switching = true;
-    try {
-        const answer = command("/api/device/connect", { wifi, udid });
-        refresh(); // it can take a while, and the status says so
-        const phone = await answer;
-        told = null; // also when it is the same one again
-        tellConnection(phone, phone.stopped);
-    } catch (e) {
-        $("connect-status").textContent = e.message;
-        toast(e.message, "error");
-    }
-    switching = false;
-    buttons.forEach(b => { b.disabled = false; b.classList.remove("btn-loading"); });
+    if (ownPress && !ownPress.isOver) return tell("The app is still connecting. Pick again once that is over.", "error", now => now.is === "connecting");
+    ownPress = { wifi };
+    drawConnection();
+    const asked = command("/api/device/connect", { wifi, udid });
+    refresh(); // so it is known which connection there was before the answer
+    const answer = await asked.then(({ stopped }) => ({ stopped }), e => ({ error: e.message }));
+    ownPress.answer = { ...answer, before: shown?.connection };
     refresh();
+}
+
+/** Say something about the connection. It goes as soon as it is not true any more, and is never there twice. */
+function tell(text, type, isTrue, stays = false) {
+    news.filter(n => n.text === text).forEach(n => n.el.remove());
+    news = [...news.filter(n => n.el.isConnected), { text, isTrue, el: toast(text, type, stays ? () => {} : null) }];
+}
+
+/** Only what changed, or a screen reader would say it again. */
+function write(el, text) { if (el.textContent !== text) el.textContent = text; }
+
+function drawConnection() {
+    const phone = shown?.phone ?? { connecting: true }, waits = Boolean(ownPress && !ownPress.isOver), connecting = waits || phone.connecting;
+    const type = phone.connected ? phone.connection_type || "Connected" : "", settled = phone.connected && !connecting;
+    $("device-dot").classList.toggle("connected", Boolean(settled));
+    $("device-label").textContent = connecting ? "Connecting..." : phone.connected ? phone.name : "No device";
+    $("dev-conn").textContent = $("status-conn-text").textContent = type;
+    $("dev-conn").className = "conn-badge " + type.toLowerCase();
+    show("dev-conn", settled);
+    show("status-connection", phone.connected);
+    show("device-info-compact", phone.connected);
+    show("setup-guide", !phone.connected);
+    $("dev-ios").textContent = phone.ios_version || "";
+    $("dev-model").textContent = phone.model || "";
+    $("dev-udid").textContent = phone.udid ? shortId(phone.udid) : "";
+    $("dev-udid").title = phone.udid || "";
+    [$("btn-connect"), $("btn-connect-wifi")].forEach((button, n) => {
+        button.disabled = waits;
+        button.classList.toggle("btn-loading", waits && n === (ownPress.wifi ? 1 : 0));
+    });
+    write($("connect-status"), !waits ? "" : ownPress.wifi ? "Looking for your iPhone on WiFi..." : "Looking for your iPhone...");
+
+    // The list of iPhones, if it is open. The rows stay, because someone can be on one of them.
+    const text = $("device-dropdown").querySelector(".empty-state");
+    if (text) write(text, menuFailed && connecting ? "The app is still connecting. Look again once that is over." : menuText);
+    $("device-dropdown").querySelectorAll(".device-option").forEach(option => {
+        const isInUse = option.title === phone.udid, mark = option.querySelector(".in-use");
+        if (isInUse === Boolean(mark)) return;
+        if (!isInUse) { mark.remove(); option.removeAttribute("aria-current"); return; }
+        option.setAttribute("aria-current", "true");
+        option.append(element("span", "in-use", "In use"));
+    });
+
+    // Messages. Until the app has heard of a press here, its status can still say why an older one failed.
+    const notices = (shown?.notices ?? []).filter(n => !(waits && !phone.connecting && n.about === "connection"));
+    const connection = phone.connected ? shown.connection : null, notice = notices.find(n => n.about === "connection")?.id;
+    const now = { is: connecting ? "connecting" : connection ?? "none", notice };
+    news.forEach(n => { if (!n.isTrue(now) || notices.some(({ text }) => text === n.text)) n.el.remove(); });
+    showNotices(notices);
+    if (connecting || !shown) return;
+    const { error, stopped, before } = ownPress?.answer ?? {}, also = stopped ? ". The " + stopped + " stopped." : "";
+    ownPress = null;
+    if (connection && connection !== toldOf) tell("iPhone connected" + (phone.connection_type ? " (" + phone.connection_type + ")" : "") + also, "success", later => later.is === connection);
+    if (!connection && toldOf && phone.lost) tell("The iPhone disconnected" + also, "error", later => later.is === "none");
+    toldOf = connection;
+    // It is out of date once there is a newer connection, someone tries again, or the app has another reason.
+    if (error && (!connection || connection === before) && !notices.some(n => n.text === error))
+        tell(error, "error", later => later.is === now.is && (!later.notice || later.notice === notice), true);
 }
 
 /** Phones with the same chip have ids that begin alike, so the end tells them apart. */
@@ -411,29 +435,24 @@ function shortId(udid) { return "\u2026" + udid.slice(-8); }
 async function toggleDeviceMenu() {
     const menu = $("device-dropdown"), badge = $("device-badge");
     if (!menu.classList.contains("hidden")) return closeDeviceMenu();
-    const text = element("div", "empty-state");
-    text.setAttribute("role", "status"); // read out, because it cannot have the focus
-    menu.replaceChildren(text);
+    menu.replaceChildren(textInList());
     menu.classList.remove("hidden");
     badge.setAttribute("aria-expanded", "true");
-    text.textContent = "Looking for iPhones..."; // that can take a few seconds
+    const says = (text, failed = false) => { menuText = text; menuFailed = failed; drawConnection(); };
+    says("Looking for iPhones..."); // that can take a few seconds
     let phones = [];
     try {
         phones = await ask("iPhones", "/api/devices");
-        if (!phones.length) text.textContent = "No devices found";
     } catch (e) {
-        if (!e.skipped) text.textContent = e.message;
+        if (!e.skipped) says(e.message, true);
+        return;
     }
-    if (!phones.length) return;
+    if (!phones.length) return says("No devices found");
     menu.replaceChildren(...phones.map(phone => {
         const option = element("button", "device-option");
         option.append(element("span", "mono", "iPhone " + shortId(phone.udid)),
             ...phone.connection_types.map(t => element("span", "conn-badge " + t.toLowerCase(), t)));
         option.title = phone.udid;
-        if (phone.udid === shown?.phone.udid) {
-            option.setAttribute("aria-current", "true");
-            option.append(element("span", "in-use", "In use"));
-        }
         option.addEventListener("click", () => {
             closeDeviceMenu();
             badge.focus();
@@ -441,7 +460,15 @@ async function toggleDeviceMenu() {
         });
         return option;
     }));
+    drawConnection(); // which one is in use
     menu.querySelector("button").focus();
+}
+
+/** Text in a list is read out, because it cannot have the focus. For that it has to be there before it says anything. */
+function textInList() {
+    const text = element("div", "empty-state");
+    text.setAttribute("role", "status");
+    return text;
 }
 
 function closeDeviceMenu() {
@@ -1215,8 +1242,7 @@ async function steer() {
 /** Two keys can fail for one reason. As long as that is on the screen it is not said again. */
 function steeringEnded(e) {
     forgetPress();
-    const said = [...document.querySelectorAll(".toast")].some(t => t.textContent === e.message);
-    if (!e.skipped && !said) toast(e.message, "error");
+    if (![...document.querySelectorAll(".toast")].some(t => t.textContent === e.message)) sayWhy(e);
 }
 
 function stopPress(press, given) { return command("/api/joystick/stop", { press: press.id }, { from: press.from, given }); }

@@ -17,7 +17,7 @@ import gpx
 import outside
 import storage
 from connection import Connection
-from errors import OtherPhone, Problem, StorageError
+from errors import NoPhone, OtherPhone, Problem, StorageError
 from location_service import ROUTE_MODES, Order
 
 PORT = 8080
@@ -56,7 +56,7 @@ def _never_inside_another_page(answer):
 
 @app.errorhandler(Problem)
 def _tell(problem):
-    return jsonify({"error": str(problem)}), problem.status
+    return jsonify({"error": str(problem), "only_while": problem.only_while}), problem.status
 
 
 def _body():
@@ -488,6 +488,8 @@ def run_schedules(schedules, now):
                 connection.location.report(f"{name} ran, so the {ended} stopped.", "warning")
         except OtherPhone:
             connection.location.report(f"{name} did not run. It is for another iPhone.")
+        except NoPhone:     # this stays on the screen, so it says how it was, and not what to do now
+            connection.location.report(f"{name} did not run, because no iPhone was connected.")
         except Problem as e:
             connection.location.report(f"{name} did not run. {e}")
 

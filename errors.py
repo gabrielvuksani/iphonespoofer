@@ -5,13 +5,23 @@ class Problem(Exception):
     """Something the person can put right, such as a wrong number."""
 
     status = 400
+    only_while = None   # "none" or "connecting": once the connection is something else, the page takes this away
 
 
 class NoPhone(Problem):
     status = 503
 
-    def __init__(self, text="No iPhone is connected. Plug it in and connect first."):
-        super().__init__(text)
+    def __init__(self, text=None):
+        super().__init__(text or "No iPhone is connected. Plug it in and connect first.")
+        self.only_while = None if text else "none"
+
+
+class StillConnecting(NoPhone):
+    """There can be one in a moment, so nobody is told to connect."""
+
+    def __init__(self):
+        super().__init__("The app is still connecting. Try again once that is over.")
+        self.only_while = "connecting"
 
 
 class OtherPhone(Problem):

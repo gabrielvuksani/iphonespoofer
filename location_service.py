@@ -11,7 +11,7 @@ from itertools import accumulate, count
 
 import geo
 import outside
-from errors import ConnectionEnded, LookupFailed, NoPhone, OtherPhone, OutOfDate, PhoneError, Problem, Superseded
+from errors import ConnectionEnded, LookupFailed, NoPhone, OtherPhone, OutOfDate, PhoneError, Problem, StillConnecting, Superseded
 from link import Link
 
 # (distance in km, typical wait in seconds) after a jump
@@ -334,7 +334,7 @@ class LocationService:
     def _reset_later(phone):
         """This one is away, so it goes back to real GPS as soon as it returns."""
         phone.wants_reset, phone.place = True, None
-        raise NoPhone("Your iPhone is not connected. It goes back to its real location as soon as you connect it "
+        raise NoPhone("Your iPhone is not connected. It goes back to its real location as soon as it is connected again "
                       "while the app is open.")
 
     def _jump(self, place):
@@ -401,7 +401,7 @@ class LocationService:
                 raise OutOfDate(f"{BUTTONS[kind]} was skipped, because something newer came first. "
                                 f"Press {BUTTONS[kind]} again if needed.")
             if self._phone is None or not self._connection and kind != "reset":
-                raise NoPhone()
+                raise StillConnecting() if self.link.now.connecting else NoPhone()
             move.connection = self._connection
             place = next((n for n, other in enumerate(self._asked) if other.order.is_after(move.order)), len(self._asked))
             self._asked = [*self._asked[:place], move, *self._asked[place:]]

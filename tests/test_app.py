@@ -1,3 +1,4 @@
+import contextlib
 import json
 import os
 import re
@@ -444,6 +445,18 @@ def test_a_schedule_whose_connection_ends_first_says_so(connected, in_use, monke
     run_schedules(MONDAY_8)
     assert yours.sent == [] and len(notices(connected)) == 1
     assert notices(connected)[0].startswith('The schedule "Work" did not run. The connection to the iPhone is not the same any more')
+
+
+@pytest.mark.parametrize("connecting", [False, True])
+def test_a_schedule_without_an_iphone_says_how_it_was(connected, connecting):
+    """The message stays until someone closes it. By then the app can be connecting, or be connected."""
+    connected.post("/api/schedules", json={**AT_8, "phone": None})
+    location = app.connection.location
+    location.link.looked(False, False)
+    location.detach()
+    with location.link.attempt() if connecting else contextlib.nullcontext():
+        run_schedules(MONDAY_8)
+    assert notices(connected) == ['The schedule "Work" did not run, because no iPhone was connected.']
 
 
 @pytest.mark.parametrize("made", ["for any iPhone", "by an older version"])
@@ -1023,4 +1036,15 @@ def test_the_status_reads_the_connection_first_and_once(connected, monkeypatch):
     before, after = connected.get("/api/status").get_json(), connected.get("/api/status").get_json()
     assert read == ["info", "status"] * 2
     assert before["phone"]["connected"] and before["notices"] == []
-    assert after["phone"]["connecting"] and len(after["notices"]) == 1
+    assert after["phone"]["connecting"] and [n["about"] for n in after["notices"]] == ["connection"]
+
+
+def test_a_refusal_says_when_it_is_out_of_date(connected):
+    location = app.connection.location
+    location.link.looked(False, False)
+    location.detach()
+    assert connected.post("/api/location/set", json={"lat": 1, "lon": 2}).json["only_while"] == "none"
+    with location.link.attempt():
+        assert connected.post("/api/location/set", json={"lat": 1, "lon": 2}).json["only_while"] == "connecting"
+    assert connected.post("/api/location/clear").json["only_while"] is None
+    assert connected.post("/api/location/set", json={"lat": 91, "lon": 2}).json["only_while"] is None

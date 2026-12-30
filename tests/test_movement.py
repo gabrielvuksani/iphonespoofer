@@ -240,7 +240,7 @@ def test_a_reset_is_not_lost_with_a_warp_that_finds_no_phone(service, bridge, mo
     gone.set()
     for each in asking:
         each.join(5)
-    assert "as soon as you connect it" in said["reset"] and "nothing was changed" in said["place"]
+    assert "as soon as it is connected again" in said["reset"] and "nothing was changed" in said["place"]
     service.attach(back := Phone(), bridge, "mine")
     assert back.sent == [] and back.cleared == 1
 
@@ -357,7 +357,7 @@ def test_a_reset_without_the_phone_is_kept_for_its_return(service, bridge, clock
     service.set_location(*HOME)
     service.set_location(*PARIS)
     service.detach()
-    with pytest.raises(NoPhone, match="as soon as you connect it while the app is open"):
+    with pytest.raises(NoPhone, match="as soon as it is connected again while the app is open"):
         service.clear_location()
     state = service.status()
     assert state["location"] is None and state["undo"] is None
@@ -386,7 +386,7 @@ def test_a_reset_pressed_just_as_the_phone_goes_is_not_lost(service, monkeypatch
         if returns:
             service.clear_location()
         else:
-            with pytest.raises(NoPhone, match="as soon as you connect it while the app is open"):
+            with pytest.raises(NoPhone, match="as soon as it is connected again while the app is open"):
                 service.clear_location()
     if not returns:
         service.attach(back, bridge, "mine")
@@ -432,7 +432,7 @@ def test_a_reset_that_another_phone_overtakes_is_kept_for_its_own(service, phone
     service.set_location(*ROME, phone="yours")
     service.set_location(*PARIS, phone="yours")
     answer = wake()
-    assert type(answer) is NoPhone and "as soon as you connect it" in str(answer)
+    assert type(answer) is NoPhone and "as soon as it is connected again" in str(answer)
     state = service.status()
     assert yours.cleared == phone.cleared == 0 and near(yours.sent[-1], PARIS) and state["undo"] == location_service.as_dict(ROME)
     service.detach(on_purpose=True)
@@ -466,6 +466,27 @@ def test_a_reset_for_a_phone_that_is_not_in_use_is_refused(service, bridge):
         service.clear_location(phone="mine")
     service.attach(back := Phone(), bridge, "mine")
     assert back.cleared == 0 and back.sent[0] == HOME
+
+
+@pytest.mark.parametrize("command", ["warp", "undo", "joystick", "route", "wander", "reset"])
+def test_while_the_app_connects_nothing_tells_the_person_to_connect(service, command):
+    """Before that it says so, and afterwards too when that did not work."""
+    def said():
+        with pytest.raises(NoPhone) as refused:
+            COMMANDS[command](service, "mine")
+        return str(refused.value), refused.value.only_while
+
+    service.link.looked(False, False)
+    service.detach()
+    alone = said()
+    with service.link.attempt():
+        connecting = said()
+    if command == "reset":      # it is kept, which is true whatever the connection does
+        assert alone == connecting and alone[1] is None and "you connect" not in alone[0]
+    else:
+        assert connecting == ("The app is still connecting. Try again once that is over.", "connecting")
+        assert alone == ("No iPhone is connected. Plug it in and connect first.", "none")
+    assert said() == alone
 
 
 def test_a_reset_before_any_phone_was_used_asks_for_one(clock):
