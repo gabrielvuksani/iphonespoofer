@@ -93,8 +93,8 @@ function showNotices(notices) {
 }
 
 /** Talk to the app. Throws, in words for the person, unless it said yes. */
-async function request(method, path, body) {
-    const options = { method };
+async function request(method, path, body, signal) {
+    const options = { method, signal };
     if (body instanceof Blob) options.body = body;
     else if (body) { options.body = JSON.stringify(body); options.headers = { "Content-Type": "application/json" }; }
     let answer;
@@ -114,19 +114,19 @@ async function request(method, path, body) {
     return data;
 }
 /** A request that changes something, so a status that was asked for before is out of date. */
-async function change(method, path, body) {
+async function change(method, path, body, signal) {
     statusTurn++;
-    try { return await request(method, path, body); } finally { statusTurn++; }
+    try { return await request(method, path, body, signal); } finally { statusTurn++; }
 }
 const get = path => request("GET", path);
-const post = (path, body) => change("POST", path, body);
+const post = (path, body, signal) => change("POST", path, body, signal);
 const remove = (path, body) => change("DELETE", path, body);
 /** A command says which phone this page shows, so another one is never moved instead. It also says when it was given:
     the app obeys the commands of a page in this order, even when a later one gets there first. */
 const PAGE = String(Math.random());
 let turn = 0;
-async function command(path, body, { phone = shown?.target ?? null, given = ++turn } = {}) {
-    const answer = await post(path, { ...body, phone, page: PAGE, turn: given });
+async function command(path, body, { phone = shown?.target ?? null, given = ++turn, signal } = {}) {
+    const answer = await post(path, { ...body, phone, page: PAGE, turn: given }, signal);
     // Whatever moves the phone ends a start that was asked for before it, and so does its Stop. A later start goes on.
     if (starting?.given < given && /location|start|move|route.stop/.test(path)) starting = null;
     return answer;
@@ -1038,8 +1038,8 @@ const heldKeys = new Set();
 let heldPad = null;
 let padPointer = null;          // the finger or mouse button that went down on the pad
 // What is held, and when that changed. One press goes from the first key down to the last one up, for the phone shown then.
-let wanted = { direction: null }, sent = wanted;
-let steering = false;
+let wanted = { direction: null };
+let steering = null;            // the last message about a direction. Once something else is held nobody needs its answer
 const STILL_HELD_EVERY = 500;   // the app ends steering by itself soon after this stops coming
 
 function setUpSteering() {
@@ -1088,7 +1088,6 @@ function letGo() {
 function forgetPress() {
     dropKeys();
     look();
-    sent = wanted;
 }
 
 function dropKeys() {
@@ -1114,42 +1113,44 @@ function look() {
     document.querySelectorAll(".joy-btn").forEach(b => b.classList.toggle("active", b.dataset.dir === direction));
 }
 
-/** Tell the phone the direction being held, one message at a time. Letting go waits for nothing, also not for the
-    answer to the press. */
+/** Tell the phone every change of what is held, at once. The app goes by their numbers, so none waits for another. */
 async function steer() {
     const before = wanted;
     look();
-    if (before.press?.isTold && !wanted.direction && wanted !== before) attempt(() => stopPress(before.press, wanted.given));
-    if (steering) return;
-    steering = true;
-    while (wanted.direction && sent !== wanted) {
-        const { direction, press, given } = sent = wanted;
-        press.isTold = true;
-        try {
-            await command("/api/joystick/move", { direction, speed: speed(), press: press.id }, { phone: press.phone, given });
-            refresh();
-        } catch (e) {
-            // It may have arrived all the same. It is not tried again in a loop, so whoever still holds on has to press again.
-            stopPress(press, given + 1).catch(() => {});
-            if (sent === wanted) forgetPress();
-            if (!e.skipped) toast(e.message, "error");
-        }
+    if (wanted === before) return;
+    steering?.abort(); // a browser has room for only a few that wait for an answer, and nobody needs this one now
+    if (!wanted.direction) return attempt(() => stopPress(before.press, wanted.given));
+    const mine = wanted, { direction, press, given } = mine, { signal } = steering = new AbortController();
+    try {
+        await command("/api/joystick/move", { direction, speed: speed(), press: press.id }, { phone: press.phone, given, signal });
+        mine.begun = true;
+        refresh();
+    } catch (e) {
+        if (signal.aborted) return;
+        // It may have arrived all the same. It is not tried again in a loop, so whoever still holds on has to press again.
+        stopPress(press, given + 1).catch(() => {});
+        steeringEnded(e);
     }
-    steering = false;
+}
+
+/** Two keys can fail for one reason. As long as that is on the screen it is not said again. */
+function steeringEnded(e) {
+    forgetPress();
+    const said = [...document.querySelectorAll(".toast")].some(t => t.textContent === e.message);
+    if (!e.skipped && !said) toast(e.message, "error");
 }
 
 function stopPress(press, given) { return command("/api/joystick/stop", { press: press.id }, { phone: press.phone, given }); }
 
 /** Without this the app stops steering, as when this page is closed or hangs. */
 async function sayStillHeld() {
-    const { direction, press } = wanted;
+    const held = wanted, { direction, press, begun } = held;
     if (!direction) return;
     try {
         await request("POST", "/api/joystick/hold", { press: press.id });
     } catch (e) {
-        if (!e.answered || steering || wanted.press !== press || !wanted.direction) return; // it is over already
-        forgetPress();
-        if (!e.skipped) toast(e.message, "error");
+        if (!e.answered || !begun || wanted !== held) return; // the app did not know this one yet, or it is over already
+        steeringEnded(e);
     }
 }
 
