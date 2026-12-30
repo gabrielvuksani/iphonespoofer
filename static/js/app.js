@@ -291,6 +291,7 @@ async function refresh() {
     try {
         const state = await get("/api/status");
         unanswered = 0;
+        loadUnread();
         if (turn === statusTurn) render(state);
     } catch (e) {
         console.warn(e);
@@ -857,12 +858,21 @@ function fillList(id, rows, emptyText) {
     if (!rows.length) $(id).append(element("div", "empty-state", emptyText));
 }
 
-async function loadList(id, path, emptyText, toRow, keep = () => true) {
+const unread = new Map();       // the lists the app gave no answer for. They stay as they are until it answers again
+async function loadList(id, ...about) {
+    const [path, emptyText, toRow, keep = () => true] = about;
     try {
         fillList(id, (await get(path)).map(toRow).filter(keep), emptyText);
     } catch (e) {
-        $(id).replaceChildren(element("div", "empty-state", e.message));
+        if (e.noAnswer) unread.set(id, about);
+        else $(id).replaceChildren(element("div", "empty-state", e.message));
     }
+}
+
+function loadUnread() {
+    const again = [...unread];
+    unread.clear();
+    again.forEach(([id, about]) => loadList(id, ...about));
 }
 
 function near(place) { return isPlace(place) ? place.lat.toFixed(2) + ", " + place.lon.toFixed(2) : "--"; }
