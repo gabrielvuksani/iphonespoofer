@@ -217,8 +217,8 @@ def test_only_this_computers_own_names_reach_the_real_tunnel_server(server, monk
     for host in (f"evil.example:{port}", "evil.example", f"127.0.0.1.evil.example:{port}", f"localhost.evil.example:{port}"):
         for path in ("/", "/hello", "/clear_tunnels", "/cancel?udid=x", "/shutdown"):
             assert " 400 " in ask(port, host, path), (host, path)
-        assert " 400 " in ask(port, host, "/connect/x/1", **websocket), "a websocket too"
-    assert " 400 " not in ask(port, f"127.0.0.1:{port}", "/connect/x/1", **websocket), "while the app's own is let in"
+        assert " 400 " in ask(port, host, "/connect?udid=x", **websocket), "a websocket too"
+    assert " 101 " in ask(port, f"127.0.0.1:{port}", "/connect?udid=x", **websocket), "while the app's own is let in"
     assert tunnel.poll() is None and tunnel_service.is_tunneld_running(), "nobody could end it"
 
 
