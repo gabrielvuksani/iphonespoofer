@@ -856,6 +856,29 @@ def test_a_phone_that_only_missed_a_command_is_left_connected(service, phone):
     assert not is_silent(service)
 
 
+@pytest.mark.parametrize("start, misses", [("route", 2), (None, 9)])
+def test_nothing_is_sent_after_the_command_that_shows_that_it_is_silent(service, phone, clock, start, misses):
+    """Whatever is sent then takes its five seconds too, and only makes the app connect again later."""
+    service.set_location(*HOME)
+    if start:
+        STARTS[start](service)
+    asked = []
+
+    async def missed(*place):
+        asked.append(place)
+        raise OSError("tunnel is gone")
+
+    phone.set = missed
+    while len(asked) < misses:
+        clock.run(service, 0.5)
+    assert len(asked) == misses and not is_silent(service)
+    with pytest.raises(PhoneError):
+        service.set_location(*PARIS)
+    assert is_silent(service)
+    clock.run(service, 10)
+    assert asked[misses:] == [PARIS]
+
+
 def test_a_phone_that_answers_again_is_not_silent_any_more(service, phone, clock):
     """Connecting again would only end what someone has just started."""
     service.start_route(STREET, 5)

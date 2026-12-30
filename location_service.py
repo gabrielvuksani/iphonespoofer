@@ -470,7 +470,7 @@ class LocationService:
                     raise PhoneError(f"{e} The {ended} has stopped.") from e
                 raise
             finally:
-                if self._move is None:
+                if self._move is None and self.link.now.stage == "connected":   # a silent one would only take its time again
                     self._hold()
 
     def _moving(self):
