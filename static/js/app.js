@@ -435,6 +435,7 @@ function shortId(udid) { return "\u2026" + udid.slice(-8); }
 async function toggleDeviceMenu() {
     const menu = $("device-dropdown"), badge = $("device-badge");
     if (!menu.classList.contains("hidden")) return closeDeviceMenu();
+    letGo();
     menu.replaceChildren(textInList());
     menu.classList.remove("hidden");
     badge.setAttribute("aria-expanded", "true");
@@ -734,15 +735,17 @@ function setUpSearch() {
     input.addEventListener("input", () => {
         endSearch(); // the rows were for what the box said before
         box.replaceChildren();
-        if (input.value.trim().length > 1) searchTimer = setTimeout(() => search(false), 250);
+        if (input.value.trim().length < 2) return;
+        letGo();
+        searchTimer = setTimeout(() => search(false), 250);
     });
-    input.addEventListener("focus", () => box.classList.toggle("visible", box.children.length > 0));
+    input.addEventListener("focus", showResults);
     closeWhenLeft(input.parentElement, endSearch);
     box.addEventListener("focusin", stopSearching); // or the row someone is on would be replaced
     input.addEventListener("keydown", e => {
         const current = box.querySelector(".highlighted");
         if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-            box.classList.toggle("visible", box.children.length > 0);
+            showResults();
             const next = e.key === "ArrowUp" ? current?.previousElementSibling : current ? current.nextElementSibling : box.querySelector(".search-item");
             highlight(next || current);
             if (next || current) stopSearching();
@@ -764,6 +767,12 @@ function stopSearching() {
     stopAsking("search");
 }
 
+function showResults() {
+    const box = $("search-results");
+    if (box.children.length) letGo();
+    box.classList.toggle("visible", box.children.length > 0);
+}
+
 function hideSearch() {
     $("search-results").classList.remove("visible");
     highlight(null);
@@ -780,6 +789,7 @@ async function search(enter) {
     stopSearching();
     const input = $("search-input"), box = $("search-results"), query = input.value.trim();
     if (!query) return;
+    letGo();
     let results = [], failed = null;
     try { results = await ask("search", "/api/search?q=" + encodeURIComponent(query)); } catch (e) { if (e.skipped) return; failed = e.message; }
     hideSearch();
@@ -796,7 +806,7 @@ async function search(enter) {
         return item;
     }));
     if (!results.length && enter) box.append(element("div", "empty-state", failed || "No places found"));
-    box.classList.toggle("visible", box.children.length > 0);
+    showResults();
 }
 
 // ── Lists of saved things ────────────────────────────────────
@@ -1139,6 +1149,7 @@ async function makeCircle() {
 // ── Steering ─────────────────────────────────────────────────
 const KEYS = { w: "n", a: "w", s: "s", d: "e", arrowup: "n", arrowdown: "s", arrowleft: "w", arrowright: "e" };
 const heldKeys = new Set();
+let listKey = null;             // the one that went down in an open list. It repeats there, and one from before does nothing
 let heldPad = null;
 let padPointer = null;          // the finger or mouse button that went down on the pad
 // What is held, and when that changed. One press goes from the first key down to the last one up, for the phone shown then.
@@ -1182,7 +1193,8 @@ function setUpSteering() {
     setInterval(sayStillHeld, STILL_HELD_EVERY);
 }
 
-/** Let go of every key and button, as when the window loses focus and will not see them released. */
+/** Let go of every key and button, as when a list opens, or the window loses focus and will not see them released. Whatever
+    is still down does nothing until it is pressed anew. */
 function letGo() {
     dropKeys();
     steer();
@@ -1196,7 +1208,7 @@ function forgetPress() {
 
 function dropKeys() {
     heldKeys.clear();
-    heldPad = padPointer = null;
+    heldPad = padPointer = listKey = null;
 }
 
 function heldDirection() {
@@ -1270,7 +1282,8 @@ function onKeyDown(e) {
     if (e.metaKey || e.ctrlKey || e.altKey) return letGo(); // a Mac does not report letters released while Cmd is down
     const typing = e.target.closest("input:not([type=checkbox]), select, textarea"), list = openList();
     if (KEYS[key] && list && !typing) {
-        if (!heldKeys.has(key)) goToRow(list, e.target, key); // one that was held when the list opened steers until it is let go
+        if (!e.repeat) listKey = key;
+        if (listKey === key) goToRow(list, e.target, key);
         return e.preventDefault();
     }
     if (e.repeat || typing) {
