@@ -241,6 +241,16 @@ def is_up(tunnel):
     return tunnel.stdout.readline().startswith("up")
 
 
+def first_line(log):
+    """What a tunnel in the background says once it is up. A busy computer can take a while to start it."""
+    give_up, said = time.monotonic() + GONE_WITHIN, ""
+    while not said.endswith("\n"):
+        assert time.monotonic() < give_up, said
+        time.sleep(0.05)
+        said = log.read_text(encoding="utf-8") if log.exists() else ""
+    return said
+
+
 def command_for(pid, asked=None):
     exe, args = tunnel_service._get_tunneld_command()
     assert args[-2:] == [str(os.getpid()), args[-1]]
@@ -330,8 +340,9 @@ def test_the_tunnel_of_start_sh_belongs_to_that_script(processes, tmp_path, live
     shell = processes("/bin/bash", "-c", script, **({} if lives else {"LATE": "1"}))
     tunnel = processes.find(int(shell.stdout.readline()))
     if lives:
+        assert first_line(log).startswith("up")
         time.sleep(STILL_THERE)
-        assert log.read_text(encoding="utf-8").startswith("up") and tunnel.is_running()
+        assert tunnel.is_running(), "its script is still there"
         shell.kill()
     shell.wait()
     tunnel.wait(GONE_WITHIN)
@@ -377,11 +388,7 @@ subprocess.run(["/bin/sh", "-c", text.replace('\\"', '"').replace("\\\\", "\\")]
     script = f"import time, tunnel_service as t; t.MAC_LOG = {str(log)!r}; print(t.start_tunneld_with_admin(), flush=True); time.sleep(60)"
     the_app = processes(sys.executable, "-c", script, PATH=f"{fake.parent}:{os.environ['PATH']}")
     assert the_app.stdout.readline() == "True\n"
-    give_up, said = time.monotonic() + GONE_WITHIN, ""
-    while not said.endswith("\n"):
-        assert time.monotonic() < give_up, said
-        time.sleep(0.05)
-        said = log.read_text(encoding="utf-8") if log.exists() else ""
+    said = first_line(log)
     assert said.startswith("up")
     tunnel = processes.find(int(said.split()[1]))
     the_app.kill()
