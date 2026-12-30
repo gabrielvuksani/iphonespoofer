@@ -22,7 +22,7 @@ import outside
 import storage
 import tunnel_service
 from conftest import Phone
-from errors import OtherPhone, StorageError
+from errors import OtherPhone, StorageError, TunnelError
 
 ROOT = Path(__file__).resolve().parent.parent
 OWN = {"Host": "127.0.0.1:8080"}
@@ -1037,6 +1037,35 @@ def test_the_status_reads_the_connection_first_and_once(connected, monkeypatch):
     assert read == ["info", "status"] * 2
     assert before["phone"]["connected"] and before["notices"] == []
     assert after["phone"]["connecting"] and [n["about"] for n in after["notices"]] == ["connection"]
+
+
+def test_the_answer_to_a_failed_connect_names_the_message_that_says_why(client, monkeypatch):
+    """So the window that pressed leaves it to the status, as every other window does. Closed in one, it is gone in all."""
+    location, there = location_service.LocationService(), []
+    monkeypatch.setattr(app.connection, "location", location)
+
+    def refused():
+        if there:
+            location.link.connected({"udid": "mine", "connection": 7})
+        raise TunnelError("The admin prompt was not accepted.")
+
+    def press():
+        answer = client.post("/api/device/connect", json={"wifi": False, "udid": None})
+        assert answer.status_code == 503 and answer.json["error"] == "The admin prompt was not accepted."
+        return answer.json["notice"], [(n["id"], n["text"]) for n in client.get("/api/status").json["notices"]]
+
+    monkeypatch.setattr(tunnel_service, "ensure_tunnel", refused)
+    first, shown = press()
+    assert shown == [(first, "The admin prompt was not accepted.")]
+    second, shown = press()
+    assert second != first and shown == [(second, "The admin prompt was not accepted.")], "closing the first does not close it"
+    client.delete(f"/api/notices/{first}")
+    assert client.get("/api/status").json["notices"]
+    client.delete(f"/api/notices/{second}")
+    assert client.get("/api/status").json["notices"] == []
+    there.append(1)
+    third, shown = press()
+    assert third and shown == [], "one was connected meanwhile, so there is nothing left to say"
 
 
 def test_a_refusal_is_only_its_words(connected):

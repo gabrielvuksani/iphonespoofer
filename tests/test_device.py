@@ -364,7 +364,7 @@ class ThenOnce:
 
 @pytest.mark.parametrize("press", ["worked", "failed", "waits"])
 def test_a_first_attempt_that_failed_says_nothing_over_a_press_that_came_later(link, monkeypatch, press):
-    """Someone pressed Connect just as the attempt of the start had failed. The answer to that says how it ended."""
+    """Someone pressed Connect just as the attempt of the start had failed. Only what became of that press counts."""
     monkeypatch.setattr(link._closed, "wait", lambda seconds: True)
     prompt, accepted, pressed = threading.Event(), threading.Event(), threading.Thread(target=link.connect)
     link.refuse, link.seen = {USB["address"]}, {"mine": [USB]}
@@ -384,7 +384,8 @@ def test_a_first_attempt_that_failed_says_nothing_over_a_press_that_came_later(l
 
     link._lock = ThenOnce(link._lock, connect)
     link._watch()
-    assert said(link) == [] and state(link) == {"worked": "connected", "failed": None, "waits": "connecting"}[press]
+    assert state(link) == {"worked": "connected", "failed": None, "waits": "connecting"}[press]
+    assert [text[:16] for text in said(link)] == (["No iPhone found."] if press == "failed" else [])
     if press == "waits":
         accepted.set()
         pressed.join(5)
@@ -392,7 +393,7 @@ def test_a_first_attempt_that_failed_says_nothing_over_a_press_that_came_later(l
 
 
 def test_a_prompt_that_is_refused_is_said_once(link, monkeypatch):
-    """Someone pressed Connect while the prompt of the start was open, so both share it. The answer to the press says why."""
+    """Someone pressed Connect while the prompt of the start was open, so both share it."""
     monkeypatch.setattr(link._closed, "wait", lambda seconds: True)
     asked = []
 
@@ -405,7 +406,7 @@ def test_a_prompt_that_is_refused_is_said_once(link, monkeypatch):
 
     monkeypatch.setattr(tunnel_service, "ensure_tunnel", refused)
     link._watch()
-    assert len(asked) == 2 and said(link) == [] and state(link) is None
+    assert len(asked) == 2 and said(link) == ["The admin prompt was not accepted."] and state(link) is None
 
 
 def test_the_app_says_that_it_connects_while_it_does_so_by_itself(link):
@@ -516,9 +517,9 @@ def test_a_switch_that_fails_says_what_it_stopped(link, trouble, says):
         link.refuse.add(YOURS["address"])
     else:
         del link.seen["yours"]
-    with pytest.raises(Problem, match=f"{says}.* The wander stopped"):
+    with pytest.raises(Problem, match=f"{says}.* The wander stopped") as refused:
         link.connect(udid="yours", retries=1)
-    assert said(link) == []
+    assert said(link) == [str(refused.value)], "in every window"
 
 
 @pytest.mark.parametrize("works", [True, False])
@@ -651,7 +652,8 @@ def being_connected(link, how, takes_it):
         answer.set()
         connecting.join(5)
         assert not connecting.is_alive()
-        return failed + said(link)
+        assert failed in ([], said(link))
+        return said(link)
 
     return go_on
 

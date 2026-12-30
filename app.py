@@ -144,8 +144,12 @@ def api_devices_list():
 
 @app.route("/api/device/connect", methods=["POST"])
 def api_device_connect():
+    """If it fails every window shows why, from the status. This one only has to know which message that is."""
     data = _body()
-    return jsonify(connection.connect(wifi=bool(data.get("wifi")), udid=data.get("udid")))
+    try:
+        return jsonify(connection.connect(wifi=bool(data.get("wifi")), udid=data.get("udid")))
+    except Problem as e:
+        return jsonify({"error": str(e), "notice": e.notice}), e.status
 
 
 # ── Default location ───────────────────────────────────────────

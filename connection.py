@@ -31,7 +31,7 @@ class Connection:
     def connect(self, wifi=False, udid=None, retries=10, by_itself=False):
         """Connect to a phone. Without a name this shares an attempt that has just worked.
         Someone asked for it, so what it stopped is part of the answer and no interruption."""
-        with self.location.link.attempt(by_itself):
+        with self.location.link.attempt(udid, by_itself):
             tunnel_service.ensure_tunnel()
             with self._lock:
                 stopped = None

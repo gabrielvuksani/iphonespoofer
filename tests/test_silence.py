@@ -1,9 +1,18 @@
 """What the page says about the connection, whatever the iPhone does.
 
 Random runs over the real connection: an iPhone goes silent, answers again, is unplugged, refuses or is switched, the list
-of iPhones cannot be read, and people go on giving commands. Three rules hold after every step. "The app is connecting to it
+of iPhones cannot be read, and people go on giving commands. Four rules hold after every step. "The app is connecting to it
 again" shows exactly while it is going to, or does. While anyone connects, a person or the app by itself, the badge says so,
-and no message says to press Connect or why an older attempt failed. And trying again never makes it later than doing nothing.
+and no message says to press Connect or why an older attempt failed. Otherwise the words of the last press that failed are
+there, and nothing else about the connection, until one of these ends them. And trying again never makes it later than doing
+nothing.
+
+    What happens                                    Words about any iPhone      Words about the one that was picked
+    an iPhone gets connected                        go                          go if it is that one
+    the same, between the press and its failure     there are none, as long as that connection is there
+    a person's next press fails, or the app's own   are replaced                are replaced
+    the iPhone in use goes silent for good          are replaced                are replaced
+    someone closes them                             go, and none older come     go, and none older come
 
 Only what the page is told counts here. When the app has to try, and how that ends, is worked out from the script.
 """
@@ -24,10 +33,13 @@ from errors import PhoneError, Problem, TunnelError
 
 AGAIN = "The iPhone stopped answering. The app is connecting to it again."
 GAVE_UP = "The iPhone stopped answering. Check the connection and press Connect."
+NOT_FOUND = ("No iPhone found. Plug it in, unlock it, tap Trust, and check that Developer Mode is on in Settings > Privacy & "
+             "Security.")
+NOT_HERE = "The iPhone you were using is not here. To use another one, pick it from the menu at the top right."
 REFUSED = "The iPhone was found but did not connect. Unlock it, check that Developer Mode is on, and connect again."
 DEAF = "The iPhone did not answer. Unlock it, check the connection, and connect again."
 NO_ADMIN = "The app needs admin rights to reach the iPhone. Connect again and accept the prompt."
-ABOUT_THE_CONNECTION = (AGAIN, GAVE_UP, REFUSED, DEAF, NO_ADMIN)
+WHY_A_PRESS_FAILED = (NOT_FOUND, NOT_HERE, REFUSED, DEAF, NO_ADMIN)
 HOME, CLOSE_BY, PARIS = (40.0, -74.0), (40.0001, -74.0), (48.8584, 2.2945)
 LINE = [{"lat": 40.0, "lng": -74.0}, {"lat": 41.0, "lng": -74.0}]
 
@@ -65,6 +77,7 @@ class Press:
 
     def __init__(self, world, udid):
         self.udid, self.error, self._accepted = udid, None, False
+        self.began = world.connections
         self._waits, self._answer = threading.Event(), threading.Event()
         self._thread = threading.Thread(target=self._run, args=(world,), daemon=True)
         self._thread.press = self
@@ -118,8 +131,11 @@ class World:
         self.presses = []       # those that wait for the prompt
         self.next_look = self.clock.time + LOOK_EVERY
         # What has to come out
-        self.stage, self.message = "none", None
+        self.stage = "none"
+        self.reason = None      # why connecting did not work, and which iPhone was picked, if one was
+        self.says_again = False     # until someone closes that
         self.wanted = self.using = None
+        self.connections = 0
         self.was_away = False   # since the last try
         self.failed_looks = 0
         self.wants_reset = False
@@ -157,7 +173,7 @@ class World:
     def shown(self):
         """The badge, and what is said about the connection."""
         status = self.status()
-        phone, said = status["phone"], [n["text"] for n in status["notices"] if n["text"] in ABOUT_THE_CONNECTION]
+        phone, said = status["phone"], [n["text"] for n in status["notices"] if n.get("about") == "connection"]
         assert len(said) < 2, f"two messages about one thing: {said}"
         badge = "connecting" if phone["connecting"] else "connected" if phone["connected"] else "lost" if phone["lost"] else "no device"
         return badge, said[0] if said else None
@@ -168,24 +184,43 @@ class World:
 
     def expected(self, connects=False):
         """While anyone connects, only the one message that says so too."""
+        if self.stage == "again":
+            return "connecting", AGAIN if self.says_again else None
         if connects or self.presses:
-            return "connecting", self.message if self.stage == "again" else None
-        return {"connected": "connected", "again": "connecting", "lost": "lost"}.get(self.stage, "no device"), self.message
+            return "connecting", None
+        return {"connected": "connected", "lost": "lost"}.get(self.stage, "no device"), self.reason and self.reason[0]
 
-    def becomes(self, stage, message=None):
-        self.stage, self.message = stage, message
+    def goes_silent(self):
+        self.stage, self.says_again = "again", True
+
+    def gives_up(self):
+        self.stage, self.reason = "gave up", (GAVE_UP, None)
+
+    def is_connected(self, udid):
+        self.using, self.stage, self.connections = (udid, self.listed[udid]), "connected", self.connections + 1
+        if self.reason and self.reason[1] in (None, udid):
+            self.reason = None
+
+    def has_failed(self, error, picked, began):
+        """A person's press. Its words count unless what it asked for has been connected since it began, and still is."""
+        words = str(error)
+        assert words.startswith(WHY_A_PRESS_FAILED) and type(error.notice) is int
+        if not (self.using and self.connections > began and picked in (None, self.using[0])):
+            self.reason = words, picked
+            if self.expected()[1] == words:
+                assert error.notice in [n["id"] for n in self.status()["notices"]], "the page finds them by their number"
 
     def compare(self):
         """The iPhone may have stopped answering, or answered again. Otherwise the page says the same as before."""
         shown = self.shown()
         if self.using:
             if not self.wire.missed:
-                self.becomes("connected")
+                self.stage = "connected"
                 self.wants_reset = False
             elif self.stage == "connected" and shown == ("connecting", AGAIN):
                 nothing_held = self.wants_reset or self.status()["location"] is None
                 assert nothing_held or self.wire.missed >= self.wire.allowed, "it may miss more than that"
-                self.becomes("again", AGAIN)
+                self.goes_silent()
             assert self.stage == "again" or self.wire.missed < self.wire.allowed, "it still counts as connected"
         assert shown == self.expected()
 
@@ -205,16 +240,16 @@ class World:
             return self.compare()
         was_silent, here = self.stage in ("again", "gave up"), self.wanted in listed
         if self.stage == "connected":
-            self.becomes("lost")
+            self.stage = "lost"
         if here and (self.using or self.was_away):
             if was_silent and self.stage != "again":
-                self.becomes("again", AGAIN)
+                self.goes_silent()
             at_it = self.expected(connects=True)
             self._tried(was_silent)
             assert set(self._until_connected(during, at_it)) == {at_it}, "while it was at it"
         else:
             if self.stage == "again":
-                self.becomes("gave up", GAVE_UP)
+                self.gives_up()
             assert self.tries == tries and set(during) <= {self.expected()}
             self.using, self.was_away = None, self.was_away or not here
         assert self.shown() == self.expected()
@@ -230,22 +265,22 @@ class World:
         self.using, self.was_away = None, False
         if self.goes_meanwhile:
             if was_silent:
-                self.becomes("gave up", GAVE_UP)
+                self.gives_up()
         elif self.refuses or self.wire.missed:
-            self.becomes("lost" if self.stage == "lost" else "none", REFUSED if self.refuses else DEAF)
+            self.stage = "lost" if self.stage == "lost" else "none"
+            self.reason = REFUSED if self.refuses else DEAF, None
         else:
-            self.using = self.wanted, self.listed[self.wanted]
-            self.becomes("connected")
+            self.is_connected(self.wanted)
 
     def connect(self, udid):
-        """Someone presses Connect, or picks an iPhone. The answer says how that ended, so the page does not."""
+        """Someone presses Connect, or picks an iPhone. When that fails every window says why, until something else counts."""
         def act():
             try:
                 self.link.connect(udid=udid, retries=1)
             except Problem as e:
                 return e
 
-        self._connected(udid, act, self.no_admin)
+        self._connected(udid, act, self.no_admin, self.connections)
 
     def press(self, udid):
         """The same, but the prompt waits for an answer, and until then anything can happen."""
@@ -257,9 +292,9 @@ class World:
         """The prompt is accepted, and of all that wait for it this press goes first. A lock is not fair, so it can be any."""
         if self.presses:
             press = self.presses.pop(n)
-            self._connected(press.udid, lambda: press.answer(accepted) or press.error, not accepted)
+            self._connected(press.udid, lambda: press.answer(accepted) or press.error, not accepted, press.began)
 
-    def _connected(self, udid, act, no_admin):
+    def _connected(self, udid, act, no_admin, began):
         tries, self.during, before = self.tries, [], self.expected(connects=True)
         error = act()
         during, self.during, worked = self.during, None, error is None
@@ -268,11 +303,11 @@ class World:
             assert self.tries == tries
         else:
             self.wanted = udid or self.wanted
-            self.using, self.was_away = None, False
-            self.becomes("none")
+            self.using, self.was_away, self.stage = None, False, "none"
             if worked:
-                self.using = self.wanted, self.listed[self.wanted]
-                self.becomes("connected")
+                self.is_connected(self.wanted)
+        if error:
+            self.has_failed(error, udid, began)
         assert set(self._until_connected(during, before)) <= {before, ("connecting", None)}, "while it was at it"
         self.compare()
 
@@ -312,9 +347,9 @@ class World:
         assert self.stage == "connected" and bool(self.wire.missed) == expected
 
     def close_message(self):
-        """Only what is on the screen can be closed."""
+        """Only what is on the screen can be closed. Nothing older comes up behind it."""
         if self.shown()[1]:
-            self.message = None
+            self.reason, self.says_again = None, False
         for notice in self.status()["notices"]:
             self.page.delete(f"/api/notices/{notice['id']}")
         self.compare()
@@ -349,6 +384,7 @@ HAPPENS = {
     "picks another": lambda w: w.connect("yours"),
     "Connect, and a prompt": lambda w: w.press(None),
     "picks another, and a prompt": lambda w: w.press("yours"),
+    "picks it again, and a prompt": lambda w: w.press("mine"),
     "accepted, and the first goes on": lambda w: w.answer(0),
     "accepted, and the last goes on": lambda w: w.answer(-1),
     "the prompt is refused": lambda w: [w.answer(0, accepted=False) for _ in w.presses[:]],
@@ -375,6 +411,7 @@ def random_script(seed):
     dice = random.Random(seed)
     often = ["goes silent"] * 4 + ["answers nothing"] * 2 + ["answers again"] * 2 + ["Warp"] * 3 + ["4 s"] * 4 + ["8 s"] * 3 + ["20 s"] * 4
     often += ["Connect, and a prompt", "refuses", "unplugged", "plugged in"] * 2
+    often += ["picks it again, and a prompt", "picks another, and a prompt", "the prompt is refused", "no admin", "picks another"]
     script = ["Warp home"] if dice.random() < 0.8 else []
     return script + [dice.choice([*HAPPENS, *often]) for _ in range(dice.randint(6, 20))]
 
@@ -421,6 +458,27 @@ NAMED = {
     "several press at once": [
         *SILENT, "Connect, and a prompt", "picks another, and a prompt", "Connect, and a prompt", "refuses",
         "accepted, and the last goes on", "refuses", "accepted, and the last goes on", "4 s", "accepted, and the first goes on"],
+    # The table at the top, line by line
+    "none is found, and then one gets connected": ["unplugged", "4 s", "Connect", "4 s", "plugged in", "4 s"],
+    "another one is refused, and the first is plugged in anew": [
+        "Warp home", "no admin", "picks another", "4 s", "plugged in anew", "4 s", "unplugged", "4 s", "plugged in", "4 s"],
+    "another one is refused, and then the first is connected anew": ["no admin", "picks another", "no admin", "picks it again", "4 s"],
+    "another one is refused, and then it is connected": ["no admin", "picks another", "no admin", "picks another", "4 s"],
+    "the one in use is picked again and refused": ["Start", "no admin", "picks it again", "4 s", "Connect", "4 s"],
+    "one gets connected while the prompt waits": [
+        "unplugged", "4 s", "Connect, and a prompt", "picks another, and a prompt", "plugged in", "4 s", "the prompt is refused", "4 s"],
+    "it was connected while the prompt waited, and is gone": [
+        "unplugged", "4 s", "Connect, and a prompt", "plugged in", "4 s", "unplugged", "4 s", "the prompt is refused", "4 s"],
+    "the app tries by itself while the prompt waits": [
+        "unplugged", "4 s", "Connect, and a prompt", "refuses", "plugged in", "4 s", "the prompt is refused", "4 s"],
+    "the app has a newer reason": ["unplugged", "4 s", "Connect", "refuses", "plugged in", "4 s"],
+    "a second press fails for another reason": ["unplugged", "4 s", "Connect", "no admin", "picks another", "Connect"],
+    "it goes silent after another one was refused, and answers again": [
+        "Warp home", "no admin", "picks another", *SILENT, "answers again", "Warp", "4 s"],
+    "it goes silent for good after another one was refused": ["Warp home", "no admin", "picks another", *SILENT, "unplugged", "4 s"],
+    "that it goes silent is closed after another one was refused": [
+        "Warp home", "no admin", "picks another", *SILENT, "closes the message", "answers again", "Warp", "4 s"],
+    "the words are closed": ["Start", "refuses", "picks another", "closes the message", "4 s", "Connect", "closes the message", "4 s"],
 }
 
 

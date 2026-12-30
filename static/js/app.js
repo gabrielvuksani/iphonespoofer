@@ -88,10 +88,7 @@ function showNotices(notices) {
     });
     if (document.querySelector("dialog[open]")) return; // behind it nobody would see them
     for (const notice of notices.filter(n => !document.querySelector(`.toast[data-notice="${n.id}"]`)))
-        toast(notice.text, notice.type, () => {
-            if (ownPress?.answer?.error === notice.text) ownPress.answer.error = null; // also when the app gives the same reason
-            if (notice.id !== "own") attempt(() => remove("/api/notices/" + notice.id));
-        }).dataset.notice = notice.id;
+        toast(notice.text, notice.type, () => attempt(() => remove("/api/notices/" + notice.id))).dataset.notice = notice.id;
 }
 
 /** Talk to the app. Throws, in words for the person, unless it said yes. */
@@ -112,6 +109,7 @@ async function request(method, path, body, signal) {
     if (!answer.ok) {
         const error = new Error(data.error || "Something went wrong. Try again.");
         error.answered = true;
+        error.notice = data.notice; // the number of the message in the status that says this, if there is one
         error.skipped = answer.status === 409; // something newer took over, so there is nothing to tell
         throw error;
     }
@@ -294,7 +292,7 @@ async function refresh() {
         if (turn === statusTurn) render(state);
     } catch (e) {
         console.warn(e);
-        if (ownPress?.answer) { ownPress.isOver = true; drawConnection(); } // then it has to do without
+        if (ownPress?.isAnswered) { ownPress.isOver = true; drawConnection(); } // then it has to do without
     }
     if (turn !== newestLook) return; // the one that was asked for after this goes on
     statusTimer = setTimeout(refresh, turn !== statusTurn ? 0 : shown?.moving || lookingUp() ? 500 : 1500);
@@ -304,7 +302,7 @@ function render(state) {
     const before = shown, was = before?.location, now = state.location;
     shown = state;
     if (!before && state.moving) setSpeed(state.speed_kmh);
-    if (ownPress?.answer) ownPress.isOver = true; // this status is from after it
+    if (ownPress?.isAnswered) ownPress.isOver = true; // this status is from after it
     drawConnection();
     if (now && (now.lat !== was?.lat || now.lon !== was?.lon)) {
         if (!before) map.setView([now.lat, now.lon]);
@@ -354,9 +352,10 @@ function renderCooldown(c) {
 }
 
 // ── The connection ───────────────────────────────────────────
-// All that the page says about it is drawn in one place, drawConnection(), from two things: the last status, and what this
-// window's own press on Connect waits for or was told. Nothing else writes there. While anyone connects, it says only that.
-let ownPress = null;            // the last one: { wifi, udid }, then also its answer. It is over with the next status, so both are drawn at once
+// All that the page says about it is drawn in one place, drawConnection(), from two things: the last status, and what the app
+// cannot know yet, that this window has pressed Connect and waits. Nothing else writes there. Why connecting did not work is
+// known only to the app, so every window says the same. While anyone connects, the page says only that.
+let ownPress = null;            // the last one: { wifi }, then what it stopped. It is over with the next status, so both are drawn at once
 let drawn = "connecting";       // what the badge says: connecting, none, or the number of the connection
 let toldOf = null;              // the connection that this window has said is there
 let news = [];                  // what it said about the connection or why something failed, and for how long that is true
@@ -365,9 +364,14 @@ let menuText = "", menuFailed = false; // what the open list of iPhones says whi
 async function connect(wifi, udid = null) {
     // Each one waits for the one before it, and enough of them would hold up everything else, also Stop.
     if (ownPress && !ownPress.isOver) return tell("The app is still connecting. Pick again once that is over.", "error", () => drawn === "connecting");
-    ownPress = { wifi, udid };
+    const press = ownPress = { wifi };
     drawConnection();
-    ownPress.answer = await command("/api/device/connect", { wifi, udid }).then(({ stopped }) => ({ stopped }), e => ({ error: e.message }));
+    try {
+        press.stopped = (await command("/api/device/connect", { wifi, udid })).stopped;
+    } catch (e) {
+        if (!e.notice) sayWhy(e);
+    }
+    press.isAnswered = true;
     refresh();
 }
 
@@ -414,20 +418,13 @@ function drawConnection() {
 
     // Messages. Until the app has heard of a press here, its status can still say why an older one failed.
     const notices = (shown?.notices ?? []).filter(n => !(waits && !phone.connecting && n.about === "connection"));
-    const connection = phone.connected ? shown.connection : null, answer = connecting ? null : ownPress?.answer;
+    const connection = phone.connected ? shown.connection : null;
     drawn = connecting ? "connecting" : connection ?? "none";
-    if (answer?.error) {
-        // It stays until what was asked for is there, the iPhone that was picked or else any, or until the app has a newer reason.
-        const isThere = phone.connected && [null, phone.udid].includes(ownPress.udid), reason = notices.find(n => n.about === "connection")?.id ?? 0;
-        answer.beside ??= reason;
-        if (isThere || reason && reason !== answer.beside) answer.error = null;
-        else if (!notices.some(n => n.text === answer.error)) notices.push({ id: "own", text: answer.error, type: "error" });
-    }
-    news.forEach(n => { if (!n.isTrue() || notices.some(({ text }) => text === n.text)) n.el.remove(); });
+    news.forEach(n => { if (!n.isTrue()) n.el.remove(); });
     showNotices(notices);
     if (connecting) return;
-    const also = answer?.stopped ? ". The " + answer.stopped + " stopped." : "";
-    if (answer) answer.stopped = null; // said once
+    const also = ownPress?.stopped ? ". The " + ownPress.stopped + " stopped." : "";
+    if (ownPress) ownPress.stopped = null; // said once
     if (connection && connection !== toldOf) tell("iPhone connected" + (phone.connection_type ? " (" + phone.connection_type + ")" : "") + also, "success", () => drawn === connection);
     if (!connection && toldOf && phone.lost) tell("The iPhone disconnected" + also, "error", () => drawn === "none");
     toldOf = connection;
