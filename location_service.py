@@ -350,8 +350,8 @@ class LocationService:
                 is_lost = kind in BUTTONS and not self._is_late(move.order, "place")
                 self._note_turn(move)
                 if is_lost:
-                    raise OutOfDate(f"{BUTTONS[kind]} was skipped, because it came after something newer. "
-                                    f"Press {BUTTONS[kind]} again if you still want it.")
+                    raise OutOfDate(f"{BUTTONS[kind]} was skipped, because something newer came first. "
+                                    f"Press {BUTTONS[kind]} again if needed.")
                 raise Superseded()
             place = next((n for n, other in enumerate(self._asked) if other.order.is_after(move.order)), len(self._asked))
             self._asked = [*self._asked[:place], move, *self._asked[place:]]
@@ -372,7 +372,7 @@ class LocationService:
         if move.kind == "undo" and not self._undo:
             return Problem("There is nothing to undo.")
         if move.kind == "undo" and move.place != self._undo:
-            return OutOfDate("Undo goes back to another place now: {:.4f}, {:.4f}. Press it again to go there.".format(*self._undo))
+            return OutOfDate("Undo goes back to another place now: {:.4f},\u00a0{:.4f}. Press it again to go there.".format(*self._undo))
         return None
 
     def _next(self):

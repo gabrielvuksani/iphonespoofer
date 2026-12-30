@@ -427,7 +427,7 @@ def test_undo_goes_nowhere_else_than_the_page_said(service, phone):
     shown = service.status()["undo"]
     service.set_location(*ROME)
     count = len(phone.sent)
-    with pytest.raises(OutOfDate, match="48.8584, 2.2945"):
+    with pytest.raises(OutOfDate, match="48.8584,\u00a02.2945"):
         undo(service, shown)
     assert len([p for p in phone.sent[count:] if not near(p, ROME)]) == 0
     assert service.status()["undo"] == {"lat": PARIS[0], "lon": PARIS[1]}, "it still goes there"
