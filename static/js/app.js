@@ -592,8 +592,8 @@ function placeInLink(link) {
     if (kind === "search" || has(["near", "sll"])) return exact;
     const pin = [...path.matchAll(/!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)/g)].at(-1);
     if (pin) return { lat: +pin[1], lon: +pin[2] };
-    if (exact || field("coordinate")) return exact || field("coordinate");
-    if (apple && field("ll")) return field("ll"); // Apple writes the place itself into it
+    const written = exact || field("coordinate") || apple && field("ll"); // Apple writes the place itself into ll
+    if (written) return written;
     if (kind || has(["q", "query", "address", "cid", "ftid"])) return null;
     return field("ll") || field("center") || pair(path.match(/^(?:\/maps)?(?:\/u\/\d+)?\/@([^,/]+,[^,/]+)(?:[,/]|$)/)?.[1]);
 }
@@ -1147,7 +1147,7 @@ async function sayStillHeld() {
     try {
         await request("POST", "/api/joystick/hold", { press: press.id });
     } catch (e) {
-        if (!e.answered || steering || wanted.press !== press) return;
+        if (!e.answered || steering || wanted.press !== press || !wanted.direction) return; // it is over already
         forgetPress();
         if (!e.skipped) toast(e.message, "error");
     }
