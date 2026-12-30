@@ -266,8 +266,8 @@ document.addEventListener("DOMContentLoaded", () => {
     setUpForm("save", "btn-save", chosenPlace, savePlace);
     setUpForm("schedule", "btn-schedule-add", schedulePlace, saveSchedule);
     setUpForm("profile", "btn-profile-save", () => { const place = typedPlace(); return isPlace(place) ? place : null; }, saveProfile);
-    setUpForm("route", "btn-route-save", shownRoute, saveRoute, ({ waypoints, distance_km }) =>
-        waypoints.length + " points" + (distance_km ? ", " + distance_km.toFixed(1) + " km" : ""));
+    setUpForm("route", "btn-route-save", shownRoute, saveRoute, ({ waypoints, distance_km, speed, mode }) =>
+        [waypoints.length + " points", ...(distance_km ? [distance_km.toFixed(1) + " km"] : []), speed + " km/h", modeName(mode)].join(", "));
     setUpPanels();
     setUpSearch();
     setUpSteering();
@@ -453,7 +453,6 @@ function shortId(udid) { return "\u2026" + udid.slice(-8); }
 async function toggleDeviceMenu() {
     const menu = $("device-dropdown"), badge = $("device-badge");
     if (!menu.classList.contains("hidden")) return closeDeviceMenu();
-    letGo();
     menu.replaceChildren(textInList());
     menu.classList.remove("hidden");
     badge.setAttribute("aria-expanded", "true");
@@ -1125,8 +1124,12 @@ async function showCurrentRoute() {
     } catch (e) { console.warn(e); }
 }
 
+function modeName(mode) { return [...$("route-mode").options].find(o => o.value === mode).text; }
+
 function shownRoute() {
-    return { waypoints: route.points, track: route.track, ...routeSettings(), distance_km: route.distance };
+    const settings = routeSettings();
+    if (!(settings.speed > 0)) throw new Error("Enter a speed above zero.");
+    return { waypoints: route.points, track: route.track, ...settings, distance_km: route.distance };
 }
 
 async function saveRoute(name, shownThen) {
