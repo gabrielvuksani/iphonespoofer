@@ -306,9 +306,11 @@ class World:
         assert self.stage == "connected" and bool(self.wire.missed) == expected
 
     def close_message(self):
+        """Only what is on the screen can be closed."""
+        if self.shown()[1]:
+            self.message = None
         for notice in self.status()["notices"]:
             self.page.delete(f"/api/notices/{notice['id']}")
-        self.message = None
         self.compare()
 
 
