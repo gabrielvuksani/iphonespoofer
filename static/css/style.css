@@ -679,7 +679,7 @@ button.saved-pick { cursor: pointer; }
 
 .leaflet-container { background: var(--bg); }
 /* The dark map as it comes has street names of 2.3:1. */
-body:not(.light) .maplibregl-canvas { filter: brightness(2); }
+.dark-map { filter: brightness(2); }
 .leaflet-control-zoom { display: none; }
 
 .leaflet-control-attribution {

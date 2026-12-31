@@ -529,7 +529,7 @@ function showMap(dark) {
     creditData(true);
     if (mapLayer) map.removeLayer(mapLayer);
     show("map-message", false);
-    const layer = L.maplibreGL({ style: dark ? MAP_STYLES.dark : MAP_STYLES.light });
+    const layer = L.maplibreGL(dark ? { style: MAP_STYLES.dark, className: "dark-map" } : { style: MAP_STYLES.light });
     try {
         layer.addTo(map);
     } catch (e) {
