@@ -665,7 +665,10 @@ function toggleTeleport() {
 
 async function pasteCoords() {
     let text;
-    try { text = await navigator.clipboard.readText(); } catch (e) { throw new Error("The app may not read the clipboard by itself. Press \u2318V, or Ctrl+V on Windows."); }
+    try { text = await navigator.clipboard.readText(); } catch (e) {
+        if ((await request("POST", "/api/paste")).pastes) return; // the app's own window on a Mac, and then onPaste hears of it
+        throw new Error("The browser does not let the app read the clipboard. Press \u2318V, or Ctrl+V on Windows.");
+    }
     usePasted(placeIn(text));
 }
 
@@ -675,7 +678,7 @@ function usePasted(place) {
     toast("Pasted " + short(place));
 }
 
-/** The keys do what the button does. In a field they paste as always, only a whole place in one of the two boxes fills both. */
+/** Pasting with the keys does what the button does. In a field they paste as always, only a whole place in one of the two boxes fills both. */
 function onPaste(e) {
     if (document.querySelector("dialog[open]")) return;
     const inBoxes = placeBoxes().includes(e.target), text = e.clipboardData.getData("text/plain");

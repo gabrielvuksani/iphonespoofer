@@ -26,6 +26,7 @@ DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 app = Flask(__name__)
 connection = Connection()
 save_file = None    # set by the app's own window: asks where to save, and says whether it did
+paste = None        # set by the app's own window on a Mac, where the page may not read the clipboard: does what Cmd+V does
 
 
 @app.before_request
@@ -332,6 +333,13 @@ def api_gpx_export():
     if save_file:
         return jsonify({"saved": save_file("route.gpx", content)})
     return app.response_class(content, mimetype="application/gpx+xml")
+
+
+@app.route("/api/paste", methods=["POST"])
+def api_paste():
+    if paste:
+        paste()
+    return jsonify({"pastes": bool(paste)})
 
 
 # ── Saved things, which need no phone ──────────────────────────

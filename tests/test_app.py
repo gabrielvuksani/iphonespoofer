@@ -971,6 +971,8 @@ def window(monkeypatch):
                         types.SimpleNamespace(events=types.SimpleNamespace(closing=Hooks())))
     monkeypatch.setattr(app, "start_background", lambda: None)
     monkeypatch.setattr(app.connection, "close", lambda: setattr(seen, "closed", seen.closed + 1))
+    for what in ("save_file", "paste"):     # the window gives the app these two, and the next test has none
+        monkeypatch.setattr(app, what, None)
     return seen
 
 
@@ -985,6 +987,14 @@ def test_the_window_opens_at_once_and_remembers_its_settings(free_port, window):
     assert window.opened[0][0] == f"http://127.0.0.1:{free_port}"
     assert window.started == [{"private_mode": False, "storage_path": storage.DATA_DIR}]
     assert window.closed >= 1
+
+
+def test_the_page_can_have_the_macs_window_paste(client, monkeypatch):
+    """There it may not read the clipboard. Everywhere else it hears that nobody pastes for it."""
+    assert client.post("/api/paste").json == {"pastes": False}
+    pasted = []
+    monkeypatch.setattr(app, "paste", lambda: pasted.append(1))
+    assert client.post("/api/paste").json == {"pastes": True} and pasted == [1]
 
 
 def test_a_busy_port_shows_a_message_and_starts_nothing(free_port, window, monkeypatch):
