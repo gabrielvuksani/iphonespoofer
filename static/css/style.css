@@ -265,7 +265,7 @@ body {
 /* ── Coordinate display ─────────────────────────── */
 
 .coord-display { margin-bottom: 4px; }
-.coord-display .meta-label { width: 48px; }
+.coord-display .meta-label { flex: none; width: 48px; }
 .coord-display .meta-row { justify-content: flex-start; }
 .coord-glow.hint { font-family: var(--font); font-weight: 400; color: var(--text-tertiary); margin: 0; text-shadow: none; }
 .coord-glow {
