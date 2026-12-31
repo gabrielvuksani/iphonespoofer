@@ -40,7 +40,7 @@ If you cannot see Developer Mode, the phone has never been connected to a develo
 The app is not registered with Apple or Microsoft, so your computer stops it once.
 
 - **Mac:** drag it to Applications and open it. When macOS refuses, go to **System Settings > Privacy & Security**, scroll down and click **Open Anyway**.
-- **Windows:** click **More info**, then **Run anyway**.
+- **Windows:** unpack the whole zip file and open **iPhone Spoofer** in the new folder. Click **More info**, then **Run anyway**.
 
 ## Use it
 
