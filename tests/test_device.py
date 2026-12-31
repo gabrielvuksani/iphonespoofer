@@ -711,6 +711,10 @@ def test_a_phone_that_is_being_connected_is_not_there_yet(link, monkeypatch, tak
 def test_a_reset_pressed_while_a_phone_is_being_connected_is_done_or_kept(link, takes_it, how):
     go_on = being_connected(link, how, takes_it)
     thread, answer = answers(link.location.clear_location)
+    give_up = time.monotonic() + 5
+    while not any(move.kind == "reset" for move in link.location._asked):
+        assert time.monotonic() < give_up, "the Reset never came in"
+        time.sleep(0.001)
     go_on()
     thread.join(5)
     phone = link.phones["again"]

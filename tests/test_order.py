@@ -331,12 +331,12 @@ def test_what_was_given_without_an_iphone_does_not_wait_for_one(page, bridge, co
 @pytest.mark.parametrize("shown", ["nothing", None, "7", 7.0, True])
 def test_a_command_that_names_no_connection_is_for_none(page, phone, shown):
     path, body = OTHERS["warp"]
-    sent, message = len(phone.sent), page.give(path, **{**body, "connection": shown})
+    message = page.give(path, **{**body, "connection": shown})
     assert message.finish() == 410 and "othing was changed" in message.said["error"]
     unplug()
     message = page.give(path, **{**body, "connection": shown})
     assert message.finish() == 503 and "No iPhone was connected" in message.said["error"]
-    assert not went_near(phone, tuple(ROME.values())) and len(phone.sent) == sent
+    assert all(geo.distance(sent, tuple(HOME.values())) <= 6 for sent in phone.sent) and phone.cleared == 0, "it is only held where it was"
 
 
 def test_each_connection_has_a_number_of_its_own(bridge):

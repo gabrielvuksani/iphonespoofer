@@ -68,6 +68,21 @@ def bridge():
     return AsyncBridge()
 
 
+class StillClock:
+    """No time passes. What is moving waits for its next step until something ends it."""
+
+    now = staticmethod(lambda: 1000.0)
+    wait = staticmethod(lambda event, seconds: event.wait())
+
+
+@pytest.fixture(autouse=True)
+def no_time_passes(monkeypatch):
+    """Or a slow computer could decide a test. One that is about time takes a clock of its own."""
+    from location_service import LocationService
+
+    monkeypatch.setattr(LocationService.__init__, "__defaults__", (StillClock,))
+
+
 class Clock:
     """Time that only passes when a test says so."""
 

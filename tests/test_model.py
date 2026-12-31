@@ -333,13 +333,6 @@ class Model:
 
 # ── The app, playing the same script ───────────────────────────
 
-class StillClock:
-    """No time passes. What is moving waits for its next step until something ends it."""
-
-    now = staticmethod(lambda: 1000.0)
-    wait = staticmethod(lambda event, seconds: event.wait())
-
-
 class Phone:
     """One connection to a phone. What it is sent says which."""
 
@@ -361,7 +354,7 @@ class Stage:
         self.answers = {}
         self.sent, self.told = [], []
         self.connections = 1
-        self.service = location_service.LocationService(StillClock)
+        self.service = location_service.LocationService()
         self.service.attach(Phone("mine", 1), self, "mine")
         self.shows, self.given_for = {}, {}
         for page in (1, 2):
