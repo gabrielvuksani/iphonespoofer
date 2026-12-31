@@ -1,64 +1,51 @@
 #!/bin/bash
-set -e
+set -euo pipefail
+trap 'echo "[!] The build stopped at line $LINENO of build.sh." >&2' ERR
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR"
 
 APP_NAME="iPhone Spoofer"
 BUNDLE_ID="com.iphonespoofer.app"
-VERSION="1.5.0"
+VERSION="$(cat VERSION)"
 VENV_DIR="$SCRIPT_DIR/.venv"
 DIST_DIR="$SCRIPT_DIR/dist"
 APP_DIR="$DIST_DIR/$APP_NAME.app"
+APP_EXE="$APP_DIR/Contents/MacOS/$APP_NAME"
 DMG_NAME="iPhone-Spoofer-${VERSION}"
+
+stop() {
+    echo "[!] $1" >&2
+    exit 1
+}
 
 echo "=================================================="
 echo "  Building $APP_NAME v$VERSION"
 echo "=================================================="
 echo ""
 
-# ── 1. Venv (requires Python 3.10+ for pymobiledevice3) ──
-# Find best available Python: prefer 3.13 from Homebrew, then 3.12, 3.11, 3.10
-PYTHON=""
-for p in /opt/homebrew/bin/python3.13 /opt/homebrew/bin/python3.12 /opt/homebrew/bin/python3.11 /opt/homebrew/bin/python3.10 python3.13 python3.12 python3.11 python3.10; do
-    if command -v "$p" &>/dev/null; then
-        PYVER=$("$p" -c "import sys; print(sys.version_info.minor)")
-        if [ "$PYVER" -ge 10 ] 2>/dev/null; then
-            PYTHON="$p"
-            break
-        fi
-    fi
-done
-if [ -z "$PYTHON" ]; then
-    echo "[!] Python 3.10+ is required. Install via: brew install python@3.13"
-    exit 1
-fi
-echo "    Using $($PYTHON --version) at $PYTHON"
+[ "$EUID" -ne 0 ] || stop "Run this without sudo."
 
-if [ ! -d "$VENV_DIR" ]; then
-    echo "[1/5] Creating virtual environment..."
-    "$PYTHON" -m venv "$VENV_DIR"
-else
-    # Verify existing venv is 3.10+
-    VENV_VER=$("$VENV_DIR/bin/python3" -c "import sys; print(sys.version_info.minor)" 2>/dev/null || echo "0")
-    if [ "$VENV_VER" -lt 10 ] 2>/dev/null; then
-        echo "[1/5] Recreating venv with Python 3.10+..."
-        rm -rf "$VENV_DIR"
-        "$PYTHON" -m venv "$VENV_DIR"
-    else
-        echo "[1/5] Using existing venv"
-    fi
-fi
+# ── 1. Venv ──────────────────────────────────────────────
+# Homebrew's Python only makes apps for the macOS it runs on. For a release that older
+# Macs can open too, name one from python.org: PYTHON=/usr/local/bin/python3.13 ./build.sh
+PYTHON="${PYTHON:-$(./find_python.sh)}"
+echo "    Using $("$PYTHON" --version) at $PYTHON"
 
 VPYTHON="$VENV_DIR/bin/python3"
-VPIP="$VENV_DIR/bin/pip"
+base_of() { "$1" -c 'import sys; print(sys.base_prefix)' 2>/dev/null || true; }
+if [ -x "$VPYTHON" ] && [ "$(base_of "$VPYTHON")" = "$(base_of "$PYTHON")" ]; then
+    echo "[1/5] Using existing venv"
+else
+    echo "[1/5] Creating virtual environment..."
+    rm -rf "$VENV_DIR"
+    "$PYTHON" -m venv "$VENV_DIR"
+fi
 
 # ── 2. Dependencies ─────────────────────────────────────
 echo "[2/5] Installing dependencies..."
-"$VPIP" install --no-cache-dir -q -r requirements.txt pyinstaller 2>&1 \
-    | grep -v "already satisfied" \
-    | grep -v "pip version" \
-    | grep -v "You should consider" || true
+"$VPYTHON" -m pip install --disable-pip-version-check --no-cache-dir -q -r requirements.txt pyinstaller \
+    || stop "Could not install what the build needs. The reason is above."
 echo "      Done"
 
 # ── 3. Clean ─────────────────────────────────────────────
@@ -71,12 +58,13 @@ echo "      This takes 2-5 minutes..."
 
 # Generate icon from SVG if needed
 ICON_FLAG=""
-if [ -f "$SCRIPT_DIR/icon.svg" ] && [ ! -f "$SCRIPT_DIR/icon.icns" ]; then
+if [ -f "$SCRIPT_DIR/static/icon.svg" ] && [ ! -f "$SCRIPT_DIR/icon.icns" ]; then
     echo "      Generating app icon..."
-    ICONSET="/tmp/AppIcon.iconset"
-    rm -rf "$ICONSET" && mkdir -p "$ICONSET"
-    qlmanage -t -s 1024 -o /tmp/ "$SCRIPT_DIR/icon.svg" &>/dev/null
-    SRC="/tmp/icon.svg.png"
+    ICONTMP="$(mktemp -d)"
+    ICONSET="$ICONTMP/AppIcon.iconset"
+    mkdir -p "$ICONSET"
+    qlmanage -t -s 1024 -o "$ICONTMP" "$SCRIPT_DIR/static/icon.svg" &>/dev/null
+    SRC="$ICONTMP/icon.svg.png"
     for s in 16 32 64 128 256 512 1024; do
         sips -z $s $s "$SRC" --out "$ICONSET/icon_${s}x${s}.png" &>/dev/null
     done
@@ -87,7 +75,7 @@ if [ -f "$SCRIPT_DIR/icon.svg" ] && [ ! -f "$SCRIPT_DIR/icon.icns" ]; then
     cp "$ICONSET/icon_1024x1024.png" "$ICONSET/icon_512x512@2x.png"
     rm -f "$ICONSET/icon_64x64.png" "$ICONSET/icon_1024x1024.png"
     iconutil -c icns "$ICONSET" -o "$SCRIPT_DIR/icon.icns" 2>/dev/null
-    rm -rf "$ICONSET" "$SRC"
+    rm -rf "$ICONTMP"
 fi
 if [ -f "$SCRIPT_DIR/icon.icns" ]; then
     ICON_FLAG="--icon=$SCRIPT_DIR/icon.icns"
@@ -101,21 +89,25 @@ fi
     --clean \
     --log-level WARN \
     --osx-bundle-identifier "$BUNDLE_ID" \
-    $ICON_FLAG \
+    ${ICON_FLAG:+"$ICON_FLAG"} \
     --add-data "templates:templates" \
     --add-data "static:static" \
     --collect-all pymobiledevice3 \
+    --recursive-copy-metadata pymobiledevice3 \
     --collect-all webview \
     --hidden-import pymobiledevice3.cli.remote \
     --hidden-import pymobiledevice3.remote.tunnel_service \
     --hidden-import webview.platforms.cocoa \
-    main_app.py \
-    2>&1 | grep -E "^(INFO|WARNING|ERROR|Building)" || true
+    main_app.py || stop "The build failed. The reason is above."
+[ -x "$APP_EXE" ] || stop "The build made no app."
 
-if [ ! -d "$APP_DIR" ]; then
-    echo "[!] Build failed"
-    exit 1
-fi
+# The app needs the newest macOS that any file inside it was built for.
+BUILT_FOR="$({ find "$APP_DIR" -type f \( -perm +111 -o -name '*.so' -o -name '*.dylib' \) -exec otool -l {} + 2>/dev/null || true; } \
+    | awk '$1 == "cmd" { old = ($2 == "LC_VERSION_MIN_MACOSX") } $1 == "minos" || (old && $1 == "version") { print $2 }' \
+    | sort -t. -k1,1n -k2,2n | tail -1)"
+[ -n "$BUILT_FOR" ] || stop "Could not tell which macOS the app needs."
+# The page uses dialogs that the Mac's web view has had since 12.3.
+MIN_MACOS="$(printf '%s\n' "$BUILT_FOR" 12.3 | sort -t. -k1,1n -k2,2n | tail -1)"
 
 # Write Info.plist with proper metadata
 cat > "$APP_DIR/Contents/Info.plist" << PLIST
@@ -138,7 +130,7 @@ cat > "$APP_DIR/Contents/Info.plist" << PLIST
     <key>CFBundleExecutable</key>
     <string>$APP_NAME</string>
     <key>LSMinimumSystemVersion</key>
-    <string>10.15</string>
+    <string>$MIN_MACOS</string>
     <key>CFBundleIconFile</key>
     <string>icon.icns</string>
     <key>NSHighResolutionCapable</key>
@@ -147,14 +139,26 @@ cat > "$APP_DIR/Contents/Info.plist" << PLIST
     <false/>
     <key>NSAppTransportSecurity</key>
     <dict>
-        <key>NSAllowsArbitraryLoads</key>
+        <key>NSAllowsLocalNetworking</key>
         <true/>
     </dict>
 </dict>
 </plist>
 PLIST
 
-echo "      App bundle created"
+# Writing Info.plist broke the signature that PyInstaller made.
+codesign --force --deep --sign - "$APP_DIR" || stop "Could not sign the app."
+codesign --verify --deep --strict "$APP_DIR" || stop "The app's signature is broken."
+
+# Start the tunnel part once. Without admin rights the right answer is to ask for them,
+# and anything else, such as a missing module, means the app could never connect.
+TUNNEL_ANSWER="$("$APP_EXE" --tunneld 2>&1 || true)"
+case "$TUNNEL_ANSWER" in
+    *"AccessDeniedError"*) ;;
+    *) echo "$TUNNEL_ANSWER" >&2; stop "The built app cannot start its tunnel. The reason is above." ;;
+esac
+
+echo "      App bundle created, for macOS $MIN_MACOS or newer on $(lipo -archs "$APP_EXE")"
 
 # ── 5. DMG ───────────────────────────────────────────────
 echo "[5/5] Creating DMG..."

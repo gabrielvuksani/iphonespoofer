@@ -1,36 +1,117 @@
+"""The local server the page talks to."""
+
+import re
+import signal
+import socket
+import sys
 import threading
 import time
+import uuid
+from datetime import datetime, timedelta
 
-import requests as http_requests
-from flask import Flask, jsonify, request, render_template
+from flask import Flask, g, jsonify, render_template, request
+from werkzeug.serving import make_server
 
-from device_manager import DeviceManager
-from location_service import LocationService
-from tunnel_service import is_tunneld_running, ensure_tunnel
-
+import geo
+import gpx
+import outside
+import storage
+from connection import Connection
+from errors import NoPhone, OtherPhone, Problem, StorageError
+from location_service import ROUTE_MODES, Order
 
 PORT = 8080
+DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
 app = Flask(__name__)
-
-# Global state — initialized by main() or main_app.py
-device_mgr = None
-loc_svc = None
-_state_lock = threading.Lock()
-_schedule_thread = None
-_schedule_active = False
-
-# Rate limit for search
-_last_search_time = 0
+connection = Connection()
+save_file = None    # set by the app's own window: asks where to save, and says whether it did
 
 
-def _check_ready():
-    """Return error response if device/service not ready, else None."""
-    if device_mgr is None:
-        return jsonify({"error": "Tunnel not connected. Ensure iPhone is plugged in and restart the app."}), 503
-    if loc_svc is None:
-        return jsonify({"error": "No device connected. Plug in your iPhone and restart."}), 503
-    return None
+@app.before_request
+def _note_when_it_came():
+    """Before the rest of it is read, because a long one takes longer than the next one does."""
+    g.order = Order()
+
+
+@app.before_request
+def _only_this_app():
+    """Refuse other websites. They can reach a local server through the browser."""
+    host = request.host.rsplit(":", 1)[0]
+    if host not in ("127.0.0.1", "localhost"):
+        return jsonify({"error": "Forbidden"}), 403
+    origin = request.headers.get("Origin")
+    if origin and origin != f"http://{request.host}":
+        return jsonify({"error": "Forbidden"}), 403
+    if request.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
+        return jsonify({"error": "Forbidden"}), 403
+
+
+@app.after_request
+def _never_inside_another_page(answer):
+    """Or a website could lay its own buttons over this page. Safari before 16.4 does not say who shows it, so it is not refused above."""
+    answer.headers["X-Frame-Options"] = "DENY"
+    return answer
+
+
+@app.errorhandler(Problem)
+def _tell(problem):
+    return jsonify({"error": str(problem)}), problem.status
+
+
+def _body():
+    data = request.get_json(silent=True)
+    return data if isinstance(data, dict) else {}
+
+
+def _name(data):
+    name = data.get("name")
+    if not isinstance(name, str) or not name.strip():
+        raise Problem("Enter a name.")
+    return name.strip()
+
+
+def _place(data):
+    lat, lon = geo.check_place(data.get("lat"), data.get("lon"))
+    return {"lat": lat, "lon": lon}
+
+
+def _phone(data):
+    """The phone the page showed. That it showed none is no permission to move one."""
+    phone = data.get("phone")
+    return phone if isinstance(phone, str) else ""
+
+
+def _connection(data):
+    """The connection the page showed, as a number. Showing none is no permission either."""
+    connection = data.get("connection")
+    return connection if type(connection) is int else 0
+
+
+def _order(data):
+    """When this command was given. The page numbers its commands, so a later one can be told from one that only came later."""
+    if isinstance(data.get("page"), str) and type(data.get("turn")) is int:
+        g.order.page, g.order.turn = data["page"], data["turn"]
+    return g.order
+
+
+def _given(data):
+    """All that a Stop or a Reset goes by: a Stop ends what was given before it, and a Reset waits for its phone."""
+    return {"phone": _phone(data), "order": _order(data)}
+
+
+def _given_here(data):
+    return {**_given(data), "connection": _connection(data)}
+
+
+def _mode(value):
+    if value not in ROUTE_MODES:
+        raise Problem("Pick how the route repeats.")
+    return value
+
+
+def _now():
+    return datetime.now().isoformat()
 
 
 # ── Pages ──────────────────────────────────────────────────────
@@ -40,819 +121,480 @@ def index():
     return render_template("index.html")
 
 
-# ── Device API ─────────────────────────────────────────────────
+# ── The phone ──────────────────────────────────────────────────
 
-@app.route("/api/device")
-def api_device():
-    if device_mgr is None:
-        return jsonify({"connected": False, "name": None, "ios_version": None,
-                        "udid": None, "model": None, "connection_type": None,
-                        "error": "Tunnel not running"})
-    return jsonify(device_mgr.get_device_info())
+@app.route("/api/status")
+def api_status():
+    """Everything the page shows that can change by itself."""
+    link = connection.location.link.now     # once, so badge and message agree. And first, so no newer phone is named than shown
+    return jsonify({"phone": connection.info(link), **connection.location.status(link)})
 
 
-@app.route("/api/device/connections")
-def api_device_connections():
-    if device_mgr is None:
-        return jsonify([])
-    return jsonify(device_mgr.get_available_connections())
+@app.route("/api/notices/<int:notice_id>", methods=["DELETE"])
+def api_notice_close(notice_id):
+    connection.location.close_notice(notice_id)
+    return jsonify({})
 
 
 @app.route("/api/devices")
 def api_devices_list():
     """List all unique devices visible to the tunnel."""
-    if device_mgr is None:
-        return jsonify([])
-    return jsonify(device_mgr.get_all_devices())
-
-
-@app.route("/api/device/switch", methods=["POST"])
-def api_device_switch():
-    if device_mgr is None:
-        return jsonify({"error": "Not initialized"}), 503
-    data = request.json or {}
-    prefer_wifi = data.get("wifi", False)
-    try:
-        if loc_svc:
-            loc_svc._stop_keepalive()
-        info = device_mgr.reconnect(prefer_wifi=prefer_wifi)
-        if loc_svc:
-            loc_svc.simulator = device_mgr.simulator
-            if loc_svc.current_location:
-                loc_svc._start_keepalive()
-        return jsonify({"status": "Switched", **info})
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
+    return jsonify(connection.devices.get_all_devices())
 
 
 @app.route("/api/device/connect", methods=["POST"])
 def api_device_connect():
-    global device_mgr, loc_svc
-
-    data = request.json or {}
-    prefer_wifi = data.get("wifi", False)
-
-    if not is_tunneld_running():
-        if not ensure_tunnel(timeout=30):
-            return jsonify({"error": "Tunnel failed to start. Grant admin access when prompted."}), 503
-
-    with _state_lock:
-        if device_mgr is None:
-            device_mgr = DeviceManager()
-
-        if loc_svc:
-            loc_svc._stop_keepalive()
-            loc_svc.stop_route()
-
-        try:
-            if device_mgr.device_info.get("connected"):
-                info = device_mgr.reconnect(prefer_wifi=prefer_wifi, retries=10)
-            else:
-                info = device_mgr.connect(prefer_wifi=prefer_wifi, retries=10)
-
-            loc_svc = LocationService(device_mgr.simulator, device_mgr.bridge)
-            _start_schedule_checker()
-            return jsonify({"status": "Connected", **info})
-        except Exception as e:
-            return jsonify({"error": str(e)}), 500
-
-
-@app.route("/api/device/auto-reconnect", methods=["POST"])
-def api_auto_reconnect():
-    if device_mgr is None:
-        return jsonify({"error": "Not initialized"}), 503
-    data = request.json or {}
-    enabled = data.get("enabled", True)
-
-    def on_reconnect(info):
-        global loc_svc
-        if device_mgr and device_mgr.simulator:
-            loc_svc = LocationService(device_mgr.simulator, device_mgr.bridge)
-
-    if enabled:
-        return jsonify(device_mgr.enable_auto_reconnect(callback=on_reconnect))
-    else:
-        return jsonify(device_mgr.disable_auto_reconnect())
-
-
-@app.route("/api/tunnel/status")
-def api_tunnel_status():
-    running = is_tunneld_running()
-    return jsonify({"running": running})
+    """If it fails every window shows why, from the status. This one only has to know which message that is."""
+    data = _body()
+    try:
+        return jsonify(connection.connect(wifi=bool(data.get("wifi")), udid=data.get("udid")))
+    except Problem as e:
+        return jsonify({"error": str(e), "notice": e.notice}), e.status
 
 
 # ── Default location ───────────────────────────────────────────
 
 @app.route("/api/default-location")
 def api_default_location():
-    try:
-        r = http_requests.get("https://ipinfo.io/json", timeout=3,
-                              headers={"User-Agent": "iPhoneSpoofer/1.0"})
-        data = r.json()
-        loc = data.get("loc", "")
-        if "," in loc:
-            lat, lon = loc.split(",")
-            return jsonify({"lat": float(lat), "lon": float(lon),
-                            "city": data.get("city", ""), "country": data.get("country", "")})
-    except Exception:
-        pass
-
-    try:
-        r = http_requests.get("https://ipwho.is/", timeout=3)
-        data = r.json()
-        if data.get("success") and "latitude" in data:
-            return jsonify({"lat": data["latitude"], "lon": data["longitude"],
-                            "city": data.get("city", ""), "country": data.get("country", "")})
-    except Exception:
-        pass
-
-    try:
-        r = http_requests.get("http://ip-api.com/json/?fields=lat,lon,city,country", timeout=2)
-        data = r.json()
-        if "lat" in data and "lon" in data:
-            return jsonify({"lat": data["lat"], "lon": data["lon"],
-                            "city": data.get("city", ""), "country": data.get("country", "")})
-    except Exception:
-        pass
-
-    return jsonify({"lat": 40.7128, "lon": -74.006, "city": "New York", "country": "US"})
-
-
-# ── Stealth / Anti-detection API ──────────────────────────────
-
-_ip_cache = {"data": None, "ts": 0}
-
-
-def _get_ip_location():
-    """Get the user's real IP geolocation (cached 5 min). Returns dict or None."""
-    global _ip_cache
-    if _ip_cache["data"] and time.time() - _ip_cache["ts"] < 300:
-        return _ip_cache["data"]
-
-    result = None
-    try:
-        r = http_requests.get("https://ipinfo.io/json", timeout=3,
-                              headers={"User-Agent": "iPhoneSpoofer/1.0"})
-        data = r.json()
-        loc = data.get("loc", "")
-        if "," in loc:
-            lat, lon = loc.split(",")
-            result = {"lat": float(lat), "lon": float(lon),
-                      "city": data.get("city", ""), "country": data.get("country", ""),
-                      "timezone": data.get("timezone", "")}
-    except Exception:
-        pass
-
-    if result is None:
+    """Where to open the map: near this computer's internet address."""
+    for url, read in (
+        ("https://ipinfo.io/json", lambda data: data["loc"].split(",")),
+        ("https://ipwho.is/", lambda data: (data["latitude"], data["longitude"])),
+    ):
         try:
-            r = http_requests.get("https://ipwho.is/", timeout=3)
-            data = r.json()
-            if data.get("success") and "latitude" in data:
-                result = {"lat": data["latitude"], "lon": data["longitude"],
-                          "city": data.get("city", ""), "country": data.get("country_code", ""),
-                          "timezone": data.get("timezone", {}).get("id", "")}
-        except Exception:
-            pass
-
-    if result:
-        _ip_cache = {"data": result, "ts": time.time()}
-    return result
-
-
-@app.route("/api/stealth/check")
-def api_stealth_check():
-    """Check for IP vs GPS mismatch and timezone warnings."""
-    result = {"ip_mismatch": False, "ip_location": None,
-              "spoof_location": None, "distance_km": None, "warnings": []}
-
-    if loc_svc is None or loc_svc.get_current() is None:
-        return jsonify(result)
-
-    spoof = loc_svc.get_current()
-    ip_loc = _get_ip_location()
-    if ip_loc is None:
-        return jsonify(result)
-
-    result["ip_location"] = ip_loc
-    result["spoof_location"] = spoof
-
-    dist = LocationService._haversine(
-        ip_loc["lat"], ip_loc["lon"], spoof["lat"], spoof["lon"]
-    ) / 1000
-    result["distance_km"] = round(dist, 1)
-
-    # IP mismatch: >100 km apart
-    if dist > 100:
-        severity = "high" if dist > 500 else "medium"
-        result["ip_mismatch"] = True
-        result["warnings"].append({
-            "type": "ip_mismatch",
-            "severity": severity,
-            "message": (f"Your IP is in {ip_loc.get('city', '?')}, "
-                        f"{ip_loc.get('country', '?')} but GPS is "
-                        f"{round(dist)} km away. Use a VPN to match."),
-        })
-
-    # Timezone: estimate UTC offset from longitude
-    spoof_utc = round(spoof["lon"] / 15)
-    ip_utc = round(ip_loc["lon"] / 15)
-    if abs(spoof_utc - ip_utc) > 1:
-        sign = "+" if spoof_utc >= 0 else ""
-        result["warnings"].append({
-            "type": "timezone_mismatch",
-            "severity": "medium",
-            "message": (f"Device timezone may not match spoofed location "
-                        f"(~UTC{sign}{spoof_utc}). Change in iOS Settings "
-                        f"> General > Date & Time."),
-        })
-
-    return jsonify(result)
+            lat, lon = geo.check_place(*read(outside.get(url, timeout=3).json()))
+            return jsonify({"lat": lat, "lon": lon})
+        except Exception as e:
+            print(f"[!] No location from {url}: {e!r}")
+    return jsonify({"lat": 40.7128, "lon": -74.006})
 
 
 # ── Location API ───────────────────────────────────────────────
 
 @app.route("/api/location/set", methods=["POST"])
 def api_set_location():
-    err = _check_ready()
-    if err:
-        return err
-    data = request.json or {}
+    data = _body()
+    place = _place(data)
+    connection.location.set_location(place["lat"], place["lon"], **_given_here(data))
     try:
-        lat = float(data["lat"])
-        lon = float(data["lon"])
-    except (KeyError, TypeError, ValueError):
-        return jsonify({"error": "lat and lon are required (numbers)"}), 400
+        storage.history.save({**place, "ts": time.time()}, first=True, limit=100)
+    except StorageError as e:
+        print(f"[!] {e}")
+        return jsonify({"warning": "The place is set, but it could not be added to Recent."})
+    return jsonify({})
 
-    if not (-90 <= lat <= 90) or not (-180 <= lon <= 180):
-        return jsonify({"error": "Invalid coordinates"}), 400
 
-    try:
-        if loc_svc._route_active:
-            loc_svc.stop_route()
-        loc_svc.joystick_stop()
-        loc_svc.stop_wander()
-        result = loc_svc.set_location(lat, lon)
-        loc_svc.add_to_history(lat, lon)
-        return jsonify(result)
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
+@app.route("/api/location/undo", methods=["POST"])
+def api_undo():
+    data = _body()
+    connection.location.undo(**_place(data), **_given_here(data))
+    return jsonify({})
 
 
 @app.route("/api/location/clear", methods=["POST"])
 def api_clear_location():
-    err = _check_ready()
-    if err:
-        return err
-    try:
-        result = loc_svc.clear_location()
-        return jsonify(result)
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
-
-
-@app.route("/api/location/current")
-def api_current_location():
-    if loc_svc is None:
-        return jsonify({"error": "Not connected"}), 503
-    loc = loc_svc.get_current()
-    if loc is None:
-        return jsonify({"error": "No location set"}), 404
-    return jsonify(loc)
-
-
-# ── Cooldown API ───────────────────────────────────────────────
-
-@app.route("/api/cooldown")
-def api_cooldown():
-    if loc_svc is None:
-        return jsonify({"active": False, "remaining_seconds": 0})
-    return jsonify(loc_svc.get_cooldown())
+    connection.location.clear_location(**_given(_body()))
+    return jsonify({})
 
 
 # ── Joystick API ───────────────────────────────────────────────
 
 @app.route("/api/joystick/move", methods=["POST"])
 def api_joystick_move():
-    err = _check_ready()
-    if err:
-        return err
-    data = request.json or {}
-    direction = data.get("direction", "n")
-    speed = data.get("speed", 5)
-    try:
-        speed = float(speed)
-    except (TypeError, ValueError):
-        speed = 5
-    try:
-        result = loc_svc.joystick_start(direction, speed)
-        return jsonify(result)
-    except ValueError as e:
-        return jsonify({"error": str(e)}), 400
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
+    data = _body()
+    connection.location.start_joystick(data.get("direction"), data.get("speed"), press=data.get("press"), **_given_here(data))
+    return jsonify({})
+
+
+@app.route("/api/joystick/hold", methods=["POST"])
+def api_joystick_hold():
+    connection.location.keep_steering(_body().get("press"))
+    return jsonify({})
 
 
 @app.route("/api/joystick/stop", methods=["POST"])
 def api_joystick_stop():
-    err = _check_ready()
-    if err:
-        return err
-    return jsonify(loc_svc.joystick_stop())
+    data = _body()
+    connection.location.stop("joystick", press=data.get("press"), **_given(data))
+    return jsonify({})
 
 
 # ── Search API ────────────────────────────────────────────────
 
-def _dedup_results(results):
-    seen_names = set()
-    seen_coords = []
-    out = []
-    for r in results:
-        name_key = r["display_name"].lower().strip()
-        if name_key in seen_names:
-            continue
-        lat, lon = r["lat"], r["lon"]
-        too_close = False
-        for slat, slon in seen_coords:
-            if abs(lat - slat) < 0.002 and abs(lon - slon) < 0.002:
-                too_close = True
-                break
-        if too_close:
-            continue
-        seen_names.add(name_key)
-        seen_coords.append((lat, lon))
-        out.append(r)
-    return out
+def _is_same(a, b):
+    """The same words, or the same name close by. An address next to a shop is not the shop."""
+    if a["display_name"].lower() == b["display_name"].lower():
+        return True
+    return a["name"].lower() == b["name"].lower() and abs(a["lat"] - b["lat"]) < 0.002 and abs(a["lon"] - b["lon"]) < 0.002
 
 
 def _parse_photon(data):
+    """Each place once. A house has no name of its own, so its number and street are its name."""
     results = []
     for f in data.get("features", []):
         props = f.get("properties", {})
         coords = f.get("geometry", {}).get("coordinates", [])
-        if len(coords) < 2:
+        address = " ".join(props[key] for key in ("housenumber", "street") if props.get(key))
+        name = props.get("name") or address
+        if len(coords) < 2 or not name:
             continue
-        name = props.get("name", "")
-        if not name:
-            continue
-        parts = [name]
-        for key in ("street", "city", "state", "country"):
-            val = props.get(key)
-            if val and val != name:
-                parts.append(val)
-        results.append({
-            "display_name": ", ".join(parts),
-            "lat": coords[1], "lon": coords[0],
-            "type": props.get("osm_value", props.get("type", "")),
-        })
-    return results
-
-
-def _parse_nominatim(data):
-    results = []
-    for r in data:
-        try:
-            results.append({
-                "display_name": r["display_name"],
-                "lat": float(r["lat"]), "lon": float(r["lon"]),
-                "type": r.get("type", ""),
-            })
-        except (KeyError, ValueError):
-            continue
-    return results
+        town = props.get("city") or props.get("county")     # two streets of one name can be in one state, neither in a town
+        parts = [name, *(part for part in (address, town, props.get("state"), props.get("country")) if part and part != name)]
+        result = {"name": name, "display_name": ", ".join(parts), "lat": coords[1], "lon": coords[0]}
+        if not any(_is_same(result, other) for other in results):
+            results.append(result)
+    return [{key: r[key] for key in ("display_name", "lat", "lon")} for r in results]
 
 
 @app.route("/api/search")
 def api_search():
-    global _last_search_time
     query = request.args.get("q", "").strip()
     if not query:
         return jsonify([])
-
-    now = time.time()
-    wait = 0.3 - (now - _last_search_time)
-    if wait > 0:
-        time.sleep(wait)
-    _last_search_time = time.time()
-
-    all_results = []
-    headers = {"User-Agent": "iPhoneSpoofer/1.0"}
-
-    try:
-        resp = http_requests.get(
-            "https://photon.komoot.io/api/",
-            params={"q": query, "limit": 15},
-            headers=headers, timeout=5,
-        )
-        all_results.extend(_parse_photon(resp.json()))
-    except Exception:
-        pass
-
-    try:
-        resp = http_requests.get(
-            "https://nominatim.openstreetmap.org/search",
-            params={"q": query, "format": "json", "limit": 10, "addressdetails": 0},
-            headers=headers, timeout=8,
-        )
-        all_results.extend(_parse_nominatim(resp.json()))
-    except Exception:
-        pass
-
-    if not all_results:
-        return jsonify([])
-
-    return jsonify(_dedup_results(all_results)[:12])
+    found = outside.photon.ask(params={"q": query, "limit": 15, "lang": "en"})
+    if not isinstance(found.get("features"), list):
+        raise outside.photon.trouble()
+    return jsonify(_parse_photon(found)[:12])
 
 
 # ── Route API ──────────────────────────────────────────────────
 
+@app.route("/api/route")
+def api_route():
+    """The route the phone is following, for a page that was opened later."""
+    return jsonify(connection.location.running_route())
+
+
 @app.route("/api/route/start", methods=["POST"])
 def api_route_start():
-    err = _check_ready()
-    if err:
-        return err
-    data = request.json or {}
-    waypoints = data.get("waypoints", [])
-    speed = data.get("speed", 5)
-    mode = data.get("mode", "once")
-    randomize = data.get("randomize_speed", False)
-    try:
-        speed = float(speed)
-    except (TypeError, ValueError):
-        speed = 5
-    try:
-        result = loc_svc.start_route(waypoints, speed_kmh=speed, mode=mode, randomize_speed=randomize)
-        return jsonify(result)
-    except ValueError as e:
-        return jsonify({"error": str(e)}), 400
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
+    data = _body()
+    return jsonify(connection.location.start_route(
+        data.get("waypoints"), data.get("speed"), mode=data.get("mode", "once"),
+        vary_speed=bool(data.get("randomize_speed")), track=bool(data.get("track")), **_given_here(data),
+    ))
 
 
 @app.route("/api/route/stop", methods=["POST"])
 def api_route_stop():
-    err = _check_ready()
-    if err:
-        return err
-    return jsonify(loc_svc.stop_route())
+    connection.location.stop("route", **_given(_body()))
+    return jsonify({})
 
 
 @app.route("/api/route/pause", methods=["POST"])
 def api_route_pause():
-    err = _check_ready()
-    if err:
-        return err
-    return jsonify(loc_svc.pause_route())
+    connection.location.pause_route(True, **_given_here(_body()))
+    return jsonify({})
 
 
 @app.route("/api/route/resume", methods=["POST"])
 def api_route_resume():
-    err = _check_ready()
-    if err:
-        return err
-    return jsonify(loc_svc.resume_route())
-
-
-@app.route("/api/route/status")
-def api_route_status():
-    if loc_svc is None:
-        return jsonify({"error": "Not connected"}), 503
-    status = loc_svc.get_route_status()
-    if status is None:
-        return jsonify({"error": "No route active"}), 404
-    return jsonify(status)
+    connection.location.pause_route(False, **_given_here(_body()))
+    return jsonify({})
 
 
 @app.route("/api/route/circular", methods=["POST"])
 def api_route_circular():
-    err = _check_ready()
-    if err:
-        return err
-    data = request.json or {}
-    try:
-        lat = float(data["lat"])
-        lon = float(data["lon"])
-        radius = float(data.get("radius", 200))
-        points = int(data.get("points", 36))
-    except (KeyError, TypeError, ValueError):
-        return jsonify({"error": "lat, lon, and radius are required"}), 400
-
-    waypoints = loc_svc.generate_circular_route(lat, lon, radius, points)
-    return jsonify({"waypoints": waypoints, "count": len(waypoints)})
+    data = _body()
+    center = geo.check_place(data.get("lat"), data.get("lon"))
+    points = geo.circle(center, geo.check_above_zero(data.get("radius"), "radius"))
+    return jsonify({"waypoints": [{"lat": lat, "lng": lon} for lat, lon in points], "track": True})
 
 
 # ── Wander API ─────────────────────────────────────────────────
 
 @app.route("/api/wander/start", methods=["POST"])
 def api_wander_start():
-    err = _check_ready()
-    if err:
-        return err
-    data = request.json or {}
-    try:
-        lat = float(data["lat"])
-        lon = float(data["lon"])
-        radius = float(data.get("radius", 100))
-        speed = float(data.get("speed", 5))
-    except (KeyError, TypeError, ValueError):
-        return jsonify({"error": "lat and lon are required"}), 400
-    try:
-        result = loc_svc.start_wander(lat, lon, radius, speed)
-        return jsonify(result)
-    except ValueError as e:
-        return jsonify({"error": str(e)}), 400
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
+    data = _body()
+    connection.location.start_wander(data.get("lat"), data.get("lon"), data.get("radius"), data.get("speed"), **_given_here(data))
+    return jsonify({})
 
 
 @app.route("/api/wander/stop", methods=["POST"])
 def api_wander_stop():
-    err = _check_ready()
-    if err:
-        return err
-    return jsonify(loc_svc.stop_wander())
-
-
-@app.route("/api/wander/status")
-def api_wander_status():
-    if loc_svc is None:
-        return jsonify({"active": False})
-    return jsonify(loc_svc.get_wander_status())
+    connection.location.stop("wander", **_given(_body()))
+    return jsonify({})
 
 
 # ── GPX API ────────────────────────────────────────────────────
 
 @app.route("/api/gpx/import", methods=["POST"])
 def api_gpx_import():
-    err = _check_ready()
-    if err:
-        return err
-    # Accept either file upload or raw body
-    if request.files and "file" in request.files:
-        content = request.files["file"].read().decode("utf-8")
-    else:
-        content = request.get_data(as_text=True)
-    if not content:
-        return jsonify({"error": "No GPX data provided"}), 400
-    try:
-        result = loc_svc.import_gpx(content)
-        return jsonify(result)
-    except ValueError as e:
-        return jsonify({"error": str(e)}), 400
-    except Exception as e:
-        return jsonify({"error": f"Failed to parse GPX: {e}"}), 400
+    return jsonify(gpx.read(request.get_data()))
 
 
-@app.route("/api/gpx/export")
+@app.route("/api/gpx/export", methods=["POST"])
 def api_gpx_export():
-    if loc_svc is None:
-        return jsonify({"error": "Not connected"}), 503
-    name = request.args.get("name", "iPhone Spoofer Route")
-    gpx_str = loc_svc.export_gpx(name)
-    return app.response_class(gpx_str, mimetype="application/gpx+xml",
-                              headers={"Content-Disposition": f"attachment; filename=route.gpx"})
+    data = _body()
+    points = geo.check_points(data.get("waypoints"))
+    if not points:
+        raise Problem("There is nothing to export yet.")
+    content = gpx.write(points, "iPhone Spoofer route", bool(data.get("track")))
+    if save_file:
+        return jsonify({"saved": save_file("route.gpx", content)})
+    return app.response_class(content, mimetype="application/gpx+xml")
 
 
-# ── Saved locations API ───────────────────────────────────────
+# ── Saved things, which need no phone ──────────────────────────
 
 @app.route("/api/saved")
 def api_saved_list():
-    if loc_svc is None:
-        return jsonify([])
-    category = request.args.get("category")
-    locs = loc_svc.get_saved()
-    if category:
-        locs = [l for l in locs if l.get("category", "default") == category]
-    return jsonify(locs)
+    return jsonify(storage.places.read())
 
 
 @app.route("/api/saved", methods=["POST"])
 def api_saved_add():
-    if loc_svc is None:
-        return jsonify({"error": "Not connected"}), 503
-    data = request.json or {}
-    name = data.get("name", "").strip()
-    if not name:
-        return jsonify({"error": "Name is required"}), 400
-    try:
-        lat = float(data["lat"])
-        lon = float(data["lon"])
-    except (KeyError, TypeError, ValueError):
-        return jsonify({"error": "lat and lon are required"}), 400
-    category = data.get("category", "default")
-    result = loc_svc.save_location(name, lat, lon, category)
-    return jsonify(result)
+    data = _body()
+    storage.places.save({"name": _name(data), **_place(data)})
+    return jsonify({})
 
 
-@app.route("/api/saved/<path:name>", methods=["DELETE"])
-def api_saved_delete(name):
-    if loc_svc is None:
-        return jsonify({"error": "Not connected"}), 503
-    return jsonify(loc_svc.delete_location(name))
+@app.route("/api/saved", methods=["DELETE"])
+def api_saved_delete():
+    storage.places.delete_shown(_body())
+    return jsonify({})
 
-
-@app.route("/api/saved/categories")
-def api_saved_categories():
-    if loc_svc is None:
-        return jsonify([])
-    return jsonify(loc_svc.get_categories())
-
-
-# ── History API ────────────────────────────────────────────────
 
 @app.route("/api/history")
 def api_history():
-    if loc_svc is None:
-        return jsonify([])
-    return jsonify(loc_svc.get_history())
+    return jsonify(storage.history.read())
 
 
-# ── Route history API ─────────────────────────────────
+@app.route("/api/history", methods=["DELETE"])
+def api_history_clear():
+    storage.history.clear()
+    return jsonify({})
+
 
 @app.route("/api/routes")
 def api_routes_list():
-    if loc_svc is None:
-        return jsonify([])
-    return jsonify(loc_svc.get_routes())
+    return jsonify(storage.routes.read())
 
 
 @app.route("/api/routes", methods=["POST"])
 def api_routes_save():
-    if loc_svc is None:
-        return jsonify({"error": "Not connected"}), 503
-    data = request.json or {}
-    name = data.get("name", "").strip()
-    if not name:
-        return jsonify({"error": "Name is required"}), 400
-    waypoints = data.get("waypoints", [])
-    if len(waypoints) < 2:
-        return jsonify({"error": "Need at least 2 waypoints"}), 400
-    speed = data.get("speed", 5)
-    mode = data.get("mode", "once")
-    distance = data.get("distance_km", 0)
-    return jsonify(loc_svc.save_route(name, waypoints, speed, mode, distance))
+    data = _body()
+    name = _name(data)
+    points = geo.check_points(data.get("waypoints"))
+    if len(points) < 2:
+        raise Problem("A route needs at least two points.")
+    distance = data.get("distance_km")
+    storage.routes.save({
+        "id": uuid.uuid4().hex,
+        "name": name,
+        "waypoints": [{"lat": lat, "lng": lon} for lat, lon in points],
+        "track": bool(data.get("track")),
+        "speed": geo.check_above_zero(data.get("speed"), "speed"),
+        "mode": _mode(data.get("mode")),
+        "distance_km": distance if isinstance(distance, (int, float)) and distance > 0 else None,
+        "created": _now(),
+    }, first=True)
+    return jsonify({})
 
 
-@app.route("/api/routes/<route_id>", methods=["DELETE"])
-def api_routes_delete(route_id):
-    if loc_svc is None:
-        return jsonify({"error": "Not connected"}), 503
-    return jsonify(loc_svc.delete_route(route_id))
+@app.route("/api/routes", methods=["DELETE"])
+def api_routes_delete():
+    storage.routes.delete_shown(_body())
+    return jsonify({})
 
-
-# ── Profiles API ───────────────────────────────────────────────
 
 @app.route("/api/profiles")
 def api_profiles_list():
-    if loc_svc is None:
-        return jsonify([])
-    return jsonify(loc_svc.get_profiles())
+    return jsonify(storage.profiles.read())
 
 
 @app.route("/api/profiles", methods=["POST"])
 def api_profiles_save():
-    if loc_svc is None:
-        return jsonify({"error": "Not connected"}), 503
-    data = request.json or {}
-    name = data.get("name", "").strip()
-    if not name:
-        return jsonify({"error": "Name is required"}), 400
-    return jsonify(loc_svc.save_profile(name, data))
+    data = _body()
+    name = _name(data)
+    no_place = data.get("lat") is None and data.get("lon") is None
+    storage.profiles.save({
+        "name": name,
+        **({"lat": None, "lon": None} if no_place else _place(data)),
+        "speed": geo.check_above_zero(data.get("speed"), "speed"),
+        "route_mode": _mode(data.get("route_mode")),
+        "created": _now(),
+    })
+    return jsonify({})
 
 
-@app.route("/api/profiles/<path:name>/load", methods=["POST"])
-def api_profiles_load(name):
-    err = _check_ready()
-    if err:
-        return err
-    try:
-        return jsonify(loc_svc.load_profile(name))
-    except ValueError as e:
-        return jsonify({"error": str(e)}), 404
+@app.route("/api/profiles", methods=["DELETE"])
+def api_profiles_delete():
+    storage.profiles.delete_shown(_body())
+    return jsonify({})
 
 
-@app.route("/api/profiles/<path:name>", methods=["DELETE"])
-def api_profiles_delete(name):
-    if loc_svc is None:
-        return jsonify({"error": "Not connected"}), 503
-    return jsonify(loc_svc.delete_profile(name))
+def _as_shown(s):
+    """A schedule as the page gets it."""
+    return {**s, "id": str(s.get("id")), "damaged": _is_damaged(s)}
 
-
-# ── Schedules API ──────────────────────────────────────────────
 
 @app.route("/api/schedules")
 def api_schedules_list():
-    if loc_svc is None:
-        return jsonify([])
-    return jsonify(loc_svc.get_schedules())
+    return jsonify([_as_shown(s) for s in storage.schedules.read()])
 
 
 @app.route("/api/schedules", methods=["POST"])
 def api_schedules_create():
-    if loc_svc is None:
-        return jsonify({"error": "Not connected"}), 503
-    data = request.json or {}
-    name = data.get("name", "").strip()
-    if not name:
-        return jsonify({"error": "Name is required"}), 400
+    """It moves the phone the form showed. When that said any iPhone, it moves whichever is in use when its time comes."""
+    data = _body()
+    name, place = _name(data), _place(data)
     try:
-        lat = float(data["lat"])
-        lon = float(data["lon"])
-    except (KeyError, TypeError, ValueError):
-        return jsonify({"error": "lat and lon are required"}), 400
-    time_str = data.get("time", "")
-    days = data.get("days", None)
-    return jsonify(loc_svc.save_schedule(name, lat, lon, time_str, days))
+        at = datetime.strptime(str(data.get("time")), "%H:%M").strftime("%H:%M")
+    except ValueError:
+        raise Problem("Set a time.") from None
+    chosen = data.get("days")
+    days = [day for day in DAYS if isinstance(chosen, list) and day in chosen]
+    if not days:
+        raise Problem("Pick a day.")
+    if "phone" not in data or not isinstance(data["phone"], (str, type(None))):
+        raise Problem("Say which iPhone it is for.")
+    storage.schedules.save({"id": uuid.uuid4().hex, "name": name, **place, "time": at, "days": days,
+                            "phone": data["phone"]})
+    return jsonify({})
 
 
-@app.route("/api/schedules/<schedule_id>", methods=["DELETE"])
-def api_schedules_delete(schedule_id):
-    if loc_svc is None:
-        return jsonify({"error": "Not connected"}), 503
-    return jsonify(loc_svc.delete_schedule(schedule_id))
+@app.route("/api/schedules", methods=["DELETE"])
+def api_schedules_delete():
+    storage.schedules.delete_shown(_body(), _as_shown)
+    return jsonify({})
 
 
-@app.route("/api/schedules/<schedule_id>/toggle", methods=["POST"])
-def api_schedules_toggle(schedule_id):
-    if loc_svc is None:
-        return jsonify({"error": "Not connected"}), 503
-    data = request.json or {}
-    return jsonify(loc_svc.toggle_schedule(schedule_id, data.get("enabled", True)))
+# ── Running schedules ──────────────────────────────────────────
+
+def _is_damaged(s):
+    """Whether a row says something that no version of the app wrote. Such a row is never run, because it could mean anything.
+    Only the public version wrote no phone. Its rows are for any iPhone, and have the time in milliseconds as their id."""
+    try:
+        if "phone" not in s and not re.fullmatch(r"\d{13}", s["id"], re.ASCII):
+            return True
+        geo.check_place(s["lat"], s["lon"])
+        good_time = datetime.strptime(s["time"], "%H:%M").strftime("%H:%M") == s["time"]
+        good_days = isinstance(s["days"], list) and all(day in DAYS for day in s["days"])
+        return not (good_time and good_days and isinstance(s["name"], str) and isinstance(s.get("phone"), (str, type(None)))
+                    and isinstance(s.get("enabled", True), bool))
+    except (Problem, KeyError, TypeError, ValueError):
+        return True
 
 
-# ── Schedule checker ───────────────────────────────────────────
+def _is_due(s, at):
+    return s["time"] == at.strftime("%H:%M") and DAYS[at.weekday()] in s["days"] and s.get("enabled", True)
 
-def _start_schedule_checker():
-    global _schedule_thread, _schedule_active
-    if _schedule_active:
-        return
-    _schedule_active = True
-    _schedule_thread = threading.Thread(target=_schedule_loop, daemon=True)
-    _schedule_thread.start()
+
+def run_schedules(schedules, now):
+    """Set the place of every schedule due in this minute."""
+    for s in schedules:
+        if not _is_due(s, now):
+            continue
+        name = f"The schedule \"{s['name']}\""
+        try:
+            ended = connection.location.set_location(s["lat"], s["lon"], phone=s.get("phone"))
+            if ended:
+                connection.location.report(f"{name} ran, so the {ended} stopped.", "warning")
+        except OtherPhone:
+            connection.location.report(f"{name} did not run, because another iPhone was in use.")
+        except NoPhone:
+            connection.location.report(f"{name} did not run, because no iPhone was connected.")
+        except Problem as e:
+            connection.location.report(f"{name} did not run. {e}")
+
+
+def tell_missed_schedules(schedules, last, now, why):
+    """Tell about the schedules whose time passed between these two minutes. They do not run late."""
+    missed = []
+    for s in schedules:
+        at = datetime.strptime(s["time"], "%H:%M").time()
+        days = (datetime.combine(last.date() + timedelta(n), at) for n in range((now.date() - last.date()).days + 1))
+        if any(last < day < now and _is_due(s, day) for day in days):
+            missed.append(f"\"{s['name']}\" ({s['time']})")
+    if missed:
+        connection.location.report(f"Missed while {why}: " + ", ".join(missed) + ".", "warning")
+
+
+class ScheduleWatch:
+    """Looks at the schedules once a minute. A minute in which they cannot be read is looked at again."""
+
+    def __init__(self):
+        self._last = None           # the last minute that was looked at
+        self._unreadable = False
+        self._damaged = set()       # what was said about rows that are still damaged
+
+    def _good(self, schedules):
+        """Those that can run. The others are named once, and once more if they were good in between."""
+        names = ["No name" if s.get("name") is None else s["name"] for s in schedules if _is_damaged(s)]
+        damaged = {f"The schedule \"{name}\" is damaged, so it does not run. Delete it and add it again." for name in names}
+        for text in sorted(damaged - self._damaged):
+            connection.location.report(text)
+        self._damaged = damaged
+        return [s for s in schedules if not _is_damaged(s)]
+
+    def check(self, now):
+        if self._last is None:
+            self._last = now - timedelta(minutes=1)
+        if now == self._last:
+            return
+        try:
+            schedules = self._good(storage.schedules.read())
+        except StorageError as e:
+            print(f"[!] {e}")
+            if not self._unreadable:
+                connection.location.report("Your schedules could not be read, so none of them could run. The app keeps trying.")
+            self._unreadable = True
+            return
+        tell_missed_schedules(schedules, self._last, now,
+                              "your schedules could not be read" if self._unreadable else "the computer was asleep")
+        self._last, self._unreadable = now, False
+        run_schedules(schedules, now)
 
 
 def _schedule_loop():
-    """Check schedules every 30 seconds."""
-    last_check_minute = None
-    while _schedule_active:
-        if loc_svc:
-            import datetime
-            now = datetime.datetime.now()
-            current_minute = now.strftime("%H:%M")
-            if current_minute != last_check_minute:
-                last_check_minute = current_minute
-                try:
-                    loc_svc.check_schedules()
-                except Exception:
-                    pass
+    watch = ScheduleWatch()
+    while True:
+        try:
+            watch.check(datetime.now().replace(second=0, microsecond=0))
+        except Exception as e:  # whatever it is, the next minute counts again
+            print(f"[!] The schedules of this minute failed: {e!r}")
+            connection.location.report("Something went wrong with your schedules, so one may not have run. The app goes on with the next ones.")
         time.sleep(30)
 
 
-# ── API docs ───────────────────────────────────────────────────
+# ── Starting ───────────────────────────────────────────────────
 
-@app.route("/api")
-def api_docs():
-    """Simple API documentation."""
-    endpoints = []
-    for rule in app.url_map.iter_rules():
-        if rule.rule.startswith("/api"):
-            endpoints.append({
-                "path": rule.rule,
-                "methods": sorted(rule.methods - {"OPTIONS", "HEAD"}),
-            })
-    endpoints.sort(key=lambda e: e["path"])
-    return jsonify({"endpoints": endpoints, "version": "1.5.0"})
+def port_taken_message():
+    return f"Port {PORT} is already in use. Close the other app and try again."
 
 
-# ── CLI Main (for start.sh usage) ─────────────────────────────
+def open_server():
+    """Take the port. None when another program has it."""
+    try:
+        socket.create_connection(("127.0.0.1", PORT), timeout=0.5).close()
+        return None
+    except OSError:
+        pass
+    try:
+        return make_server("127.0.0.1", PORT, app, threaded=True)
+    except (OSError, SystemExit):  # the library exits when it cannot have the port
+        return None
+
+
+def start_background():
+    """The slow parts, beside the running page: the password prompt, finding the phone and the schedules."""
+    connection.start()
+    threading.Thread(target=_schedule_loop, daemon=True).start()
+
 
 def main():
-    global device_mgr, loc_svc
-
-    print()
-    print("=" * 50)
-    print("  iPhone Location Spoofer")
-    print("=" * 50)
-    print()
-
-    device_mgr = DeviceManager()
-
-    print("[*] Looking for device...")
+    """Without the app's own window, for start.sh and start.bat."""
+    server = open_server()
+    if server is None:
+        sys.exit(f"[!] {port_taken_message()}")
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     try:
-        info = device_mgr.connect(retries=5)
-        print(f"    UDID: {info['udid']}")
-        loc_svc = LocationService(device_mgr.simulator, device_mgr.bridge)
-        _start_schedule_checker()
-        print("[+] Device connected")
-    except Exception:
-        print("[*] No device found yet — connect from the UI")
-        loc_svc = None
-
-    print()
-    print(f"[+] Ready! Open http://localhost:{PORT} in your browser")
-    print("    Press Ctrl+C to stop")
-    print()
-
-    app.run(host="127.0.0.1", port=PORT, debug=False)
+        start_background()
+        print(f"[+] Ready! Open http://127.0.0.1:{PORT} in your browser")
+        print("    Press Ctrl+C to stop")
+        server.serve_forever()
+    finally:
+        connection.close()
 
 
 if __name__ == "__main__":

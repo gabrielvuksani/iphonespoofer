@@ -1,109 +1,66 @@
 @echo off
-setlocal enabledelayedexpansion
+setlocal
+cd /d "%~dp0"
+if errorlevel 1 (
+    echo [!] Could not open the folder this script is in.
+    pause
+    exit /b 1
+)
 
 echo ==================================================
 echo   iPhone Location Spoofer (Windows Dev Mode)
 echo ==================================================
 echo.
 
-:: ── Find Python ──────────────────────────────────────
+:: ── Find Python 3.10 or newer ────────────────────────
+:: Running each one skips the Microsoft Store's stand-in, which only opens the Store.
 set "PYTHON="
-for %%p in (python3 python py) do (
-    where %%p >nul 2>&1 && (
-        set "PYTHON=%%p"
-        goto :found_python
+for %%p in (py python python3) do (
+    if not defined PYTHON (
+        %%p -c "import sys; sys.exit(sys.version_info < (3, 10))" >nul 2>&1 && set "PYTHON=%%p"
     )
 )
-echo [!] Python 3 not found.
-echo     Install from https://www.python.org/downloads/
-echo     Make sure to check "Add Python to PATH" during install.
-pause
-exit /b 1
+if not defined PYTHON (
+    echo [!] Python 3.10 or newer was not found.
+    echo     Install it from https://www.python.org/downloads/
+    echo     and tick "Add Python to PATH".
+    pause
+    exit /b 1
+)
 
-:found_python
-for /f "tokens=*" %%v in ('%PYTHON% -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')"') do set PY_VER=%%v
-echo [+] Python %PY_VER% (%PYTHON%)
-
-:: ── Venv ─────────────────────────────────────────────
-if not exist ".venv" (
+:: ── Venv and dependencies ────────────────────────────
+set "VPYTHON=.venv\Scripts\python.exe"
+if not exist "%VPYTHON%" (
     echo [*] Creating virtual environment...
     %PYTHON% -m venv .venv
-)
-
-set "VPYTHON=.venv\Scripts\python.exe"
-set "VPIP=.venv\Scripts\pip.exe"
-
-:: ── Dependencies ─────────────────────────────────────
-echo [*] Checking dependencies...
-%VPIP% install --no-cache-dir -q -r requirements.txt 2>nul
-echo [+] Dependencies ready
-
-:: ── iTunes check ─────────────────────────────────────
-where /q iTunes 2>nul
-if errorlevel 1 (
-    echo.
-    echo [!] iTunes not found. iTunes is required on Windows for USB device communication.
-    echo     Download from: https://www.apple.com/itunes/
-    echo.
-)
-
-:: ── Free port ────────────────────────────────────────
-netstat -ano | findstr :8080 >nul 2>&1
-if not errorlevel 1 (
-    echo [*] Port 8080 in use, attempting to free...
-    for /f "tokens=5" %%a in ('netstat -ano ^| findstr :8080 ^| findstr LISTENING') do taskkill /PID %%a /F >nul 2>&1
-    timeout /t 1 >nul
-)
-
-:: ── Tunnel ───────────────────────────────────────────
-echo.
-echo [*] Starting iOS tunnel...
-echo     You may see a Windows admin prompt - click Yes.
-echo.
-
-:: Check if tunnel is already running
-curl -s http://127.0.0.1:49151 >nul 2>&1
-if not errorlevel 1 (
-    echo [+] Tunnel already running
-    goto :launch
-)
-
-:: Start tunneld - needs admin on Windows too
-start /b "" %VPYTHON% -m pymobiledevice3 remote tunneld > %TEMP%\iphonespoofer-tunneld.log 2>&1
-
-echo [*] Waiting for tunnel...
-set STARTED=0
-for /l %%i in (1,1,30) do (
-    curl -s http://127.0.0.1:49151 >nul 2>&1
-    if not errorlevel 1 (
-        echo [+] Tunnel ready
-        set STARTED=1
-        goto :tunnel_done
+    if errorlevel 1 (
+        echo [!] Could not create the .venv folder. The reason is above.
+        pause
+        exit /b 1
     )
-    timeout /t 1 >nul
+)
+echo [*] Installing dependencies...
+"%VPYTHON%" -m pip install --disable-pip-version-check --no-cache-dir -q -r requirements.txt
+if errorlevel 1 (
+    echo [!] Could not install what the app needs. The reason is above.
+    pause
+    exit /b 1
 )
 
-:tunnel_done
-if %STARTED%==0 (
-    echo [!] Tunnel failed to start.
-    echo     Checklist:
-    echo       - iTunes installed
-    echo       - iPhone connected via USB
-    echo       - "Trust This Computer" accepted on iPhone
-    echo       - Developer Mode enabled on iPhone
-    type %TEMP%\iphonespoofer-tunneld.log 2>nul
+:: ── Check port ───────────────────────────────────────
+:: Asked with Python, because the words of netstat are different in every language of Windows.
+"%VPYTHON%" -c "import socket; socket.create_connection(('127.0.0.1', 8080), 1)" >nul 2>&1
+if not errorlevel 1 (
+    echo [!] Port 8080 is already in use. Close the other app and try again.
     pause
     exit /b 1
 )
 
 :: ── Launch ───────────────────────────────────────────
-:launch
+:: The app starts the tunnel itself, and stops it again when you quit.
 echo.
-echo [*] Starting web server...
+echo [*] Starting. When Windows asks for admin rights, click Yes. The iPhone connection needs them.
 echo.
-
-:: Open browser after delay
-start /b cmd /c "timeout /t 2 >nul && start http://localhost:8080"
-
-%VPYTHON% app.py
+start /b cmd /c "timeout /t 2 >nul && start http://127.0.0.1:8080"
+"%VPYTHON%" app.py
 pause

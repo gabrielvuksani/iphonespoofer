@@ -1,25 +1,33 @@
 #!/bin/bash
 # Developer mode: starts tunnel + Flask server in terminal.
 # For the GUI app, use build.sh to create the .app + DMG instead.
-set -e
+set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR"
 
 VENV_DIR="$SCRIPT_DIR/.venv"
+TUNNEL_LOG=/var/log/iphonespoofer-tunneld.log
+TUNNEL_URL=http://127.0.0.1:49151
 TUNNELD_PID=""
 APP_PORT=8080
 
+# Runs however the script ends, so the tunnel never outlives it.
 cleanup() {
-    echo ""
-    echo "[*] Shutting down..."
     if [ -n "$TUNNELD_PID" ] && kill -0 "$TUNNELD_PID" 2>/dev/null; then
-        kill "$TUNNELD_PID" 2>/dev/null
-        wait "$TUNNELD_PID" 2>/dev/null
+        echo "[*] Stopping the tunnel..."
+        kill "$TUNNELD_PID" 2>/dev/null || true
+        wait "$TUNNELD_PID" 2>/dev/null || true
     fi
-    exit 0
 }
-trap cleanup SIGINT SIGTERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+stop() {
+    echo "[!] $1" >&2
+    exit 1
+}
 
 echo "=================================================="
 echo "  iPhone Location Spoofer (Dev Mode)"
@@ -27,78 +35,54 @@ echo "=================================================="
 echo ""
 
 # ── Sudo check ───────────────────────────────────────────
-if [ "$EUID" -ne 0 ]; then
-    echo "[!] Run with: sudo ./start.sh"
-    exit 1
-fi
-
+[ "$EUID" -eq 0 ] || stop "Run with: sudo ./start.sh"
 REAL_USER="${SUDO_USER:-$USER}"
 
-# ── Python (prefer 3.13+ for WiFi/TCP tunnel support) ───
-PYTHON=""
-for p in python3.13 python3; do
-    P=$(su "$REAL_USER" -c "which $p" 2>/dev/null)
-    if [ -n "$P" ]; then
-        PYTHON="$P"
-        break
-    fi
-done
-if [ -z "$PYTHON" ]; then
-    echo "[!] Python 3 not found. Install with: brew install python@3.13"
-    exit 1
-fi
-PY_VER=$($PYTHON -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')")
+as_user() { sudo -u "$REAL_USER" -H "$@"; }
+
+# ── Python ───────────────────────────────────────────────
+PYTHON="$(as_user ./find_python.sh)" || exit 1
+version_of() { "$1" -c "import sys; print('%d.%d' % sys.version_info[:2])" 2>/dev/null || true; }
+PY_VER="$(version_of "$PYTHON")"
 echo "[+] Python $PY_VER ($PYTHON)"
 
 # ── Venv (owned by real user, recreate if Python version changed) ──
-NEED_VENV=false
-if [ ! -d "$VENV_DIR" ]; then
-    NEED_VENV=true
-elif [ "$(stat -f '%Su' "$VENV_DIR" 2>/dev/null)" = "root" ]; then
-    NEED_VENV=true
-else
-    VENV_PY=$("$VENV_DIR/bin/python3" -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')" 2>/dev/null)
-    if [ "$VENV_PY" != "$PY_VER" ]; then
-        echo "[*] Upgrading venv from Python $VENV_PY to $PY_VER..."
-        NEED_VENV=true
-    fi
-fi
-if $NEED_VENV; then
-    rm -rf "$VENV_DIR" 2>/dev/null || true
+if [ "$(stat -f '%Su' "$VENV_DIR" 2>/dev/null)" = "root" ] || [ "$(version_of "$VENV_DIR/bin/python3")" != "$PY_VER" ]; then
     echo "[*] Creating venv..."
-    su "$REAL_USER" -c "'$PYTHON' -m venv '$VENV_DIR'"
+    rm -rf "$VENV_DIR"
+    as_user "$PYTHON" -m venv "$VENV_DIR" || stop "Could not create $VENV_DIR."
 fi
-
 VPYTHON="$VENV_DIR/bin/python3"
 
 echo "[*] Installing deps..."
-su "$REAL_USER" -c "'$VENV_DIR/bin/pip' install --no-cache-dir -q -r '$SCRIPT_DIR/requirements.txt'" 2>&1 \
-    | grep -v "already satisfied" | grep -v "pip version" | grep -v "You should" || true
+as_user "$VPYTHON" -m pip install --disable-pip-version-check --no-cache-dir -q -r requirements.txt \
+    || stop "Could not install what the app needs. The reason is above."
 echo "[+] Ready"
 
-# ── Free port ────────────────────────────────────────────
-lsof -ti :"$APP_PORT" 2>/dev/null | xargs kill -9 2>/dev/null || true
+# ── Check port ───────────────────────────────────────────
+if lsof -nP -iTCP:"$APP_PORT" -sTCP:LISTEN >/dev/null 2>&1; then
+    stop "Port $APP_PORT is already in use. Close the other app and try again."
+fi
 
 # ── Tunnel ───────────────────────────────────────────────
 echo ""
-if curl -s http://127.0.0.1:49151 &>/dev/null; then
+if curl -s "$TUNNEL_URL" &>/dev/null; then
     echo "[+] Tunnel running"
 else
     echo "[*] Starting tunnel..."
-    "$VPYTHON" -m pymobiledevice3 remote tunneld > /tmp/iphonespoofer-tunneld.log 2>&1 &
+    # It belongs to this script. The time is rounded up, or the script could seem to have begun after it asked.
+    "$VPYTHON" -B main_app.py --tunneld $$ $(($(date +%s) + 1)) > "$TUNNEL_LOG" 2>&1 &
     TUNNELD_PID=$!
-    for i in $(seq 1 30); do
-        if ! kill -0 "$TUNNELD_PID" 2>/dev/null; then
-            echo "[!] Tunnel crashed:"; cat /tmp/iphonespoofer-tunneld.log 2>/dev/null; exit 1
-        fi
-        curl -s http://127.0.0.1:49151 &>/dev/null && echo "[+] Tunnel ready" && break
-        [ "$i" -eq 30 ] && echo "[!] Tunnel timeout" && exit 1
+    for _ in $(seq 1 30); do
+        kill -0 "$TUNNELD_PID" 2>/dev/null || { cat "$TUNNEL_LOG" >&2; stop "The tunnel stopped. The reason is above."; }
+        curl -s "$TUNNEL_URL" &>/dev/null && break
         sleep 1
     done
+    curl -s "$TUNNEL_URL" &>/dev/null || stop "The tunnel did not start in 30 seconds. See $TUNNEL_LOG."
+    echo "[+] Tunnel ready"
 fi
 
 # ── Launch ───────────────────────────────────────────────
 echo ""
-(sleep 2 && su "$REAL_USER" -c "open 'http://localhost:$APP_PORT'" 2>/dev/null) &
-su "$REAL_USER" -c "cd '$SCRIPT_DIR' && '$VPYTHON' app.py"
-cleanup
+(sleep 2 && as_user open "http://127.0.0.1:$APP_PORT" 2>/dev/null) &
+as_user "$VPYTHON" app.py

@@ -1,4 +1,4 @@
-pymobiledevice3>=9.0.0
-flask>=3.0.0
-requests>=2.31.0
-pywebview>=5.0
+pymobiledevice3>=11.84,<12
+flask>=3.1,<4
+requests>=2.32,<3
+pywebview>=6.2,<7
