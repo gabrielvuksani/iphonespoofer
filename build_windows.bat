@@ -15,22 +15,27 @@ echo   Building %APP_NAME% v%VERSION% for Windows
 echo ==================================================
 echo.
 
-:: ── Find Python 3.10 or newer ────────────────────────
-:: Running each one skips the Microsoft Store's stand-in, which only opens the Store.
+:: ── Find Python 3.10 to 3.14 ─────────────────────────
+:: Running each one skips the Microsoft Store's stand-in, which only opens the Store. Wi-Fi needs 3.13 or newer.
+:: From 3.15 on a library needs python3t.dll. PyInstaller leaves that out, and the app could never connect.
 set "PYTHON="
-for %%p in (py python python3) do (
+for %%p in ("py -3.13" "py -3.14" "py" "python" "python3") do (
     if not defined PYTHON (
-        %%p -c "import sys; sys.exit(sys.version_info < (3, 10))" >nul 2>&1 && set "PYTHON=%%p"
+        %%~p -c "import sys; sys.exit(not (3, 10) <= sys.version_info[:2] <= (3, 14))" >nul 2>&1 && set "PYTHON=%%~p"
     )
 )
 if not defined PYTHON (
-    echo [!] Python 3.10 or newer was not found. Install it from python.org
+    echo [!] No Python from 3.10 to 3.14 was found. Install 3.13 from python.org
     pause
     exit /b 1
 )
 
+%PYTHON% -c "import sys; print('    Using Python', sys.version.split()[0], 'at', sys.executable)"
+
 :: ── Venv and dependencies ────────────────────────────
 set "VPYTHON=.venv\Scripts\python.exe"
+:: start.bat may have made it with a newer one.
+if exist "%VPYTHON%" "%VPYTHON%" -c "import sys; sys.exit(sys.version_info[:2] > (3, 14))" >nul 2>&1 || rmdir /s /q .venv 2>nul
 if not exist "%VPYTHON%" (
     echo [1/4] Creating virtual environment...
     %PYTHON% -m venv .venv
@@ -69,6 +74,7 @@ echo       This takes 3-5 minutes...
     --add-data "static;static" ^
     --collect-all pymobiledevice3 ^
     --recursive-copy-metadata pymobiledevice3 ^
+    --collect-all pytun_pmd3 ^
     --collect-all webview ^
     --hidden-import pymobiledevice3.cli.remote ^
     --hidden-import pymobiledevice3.remote.tunnel_service ^
@@ -82,6 +88,14 @@ if errorlevel 1 (
 )
 if not exist "dist\%APP_NAME%\%APP_NAME%.exe" (
     echo [!] The build made no app.
+    pause
+    exit /b 1
+)
+
+:: The tunnel makes a network adapter with this file, and nothing tells PyInstaller about it.
+dir /s /b "dist\%APP_NAME%\wintun.dll" >nul 2>&1
+if errorlevel 1 (
+    echo [!] The built app has no wintun.dll, so it could never connect to an iPhone.
     pause
     exit /b 1
 )

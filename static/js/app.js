@@ -273,6 +273,7 @@ document.addEventListener("DOMContentLoaded", () => {
     setUpSteering();
     setUpDialogs();
     document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("paste", onPaste);
     document.addEventListener("click", e => {
         if (!e.target.closest(".search-container")) endSearch();
         if (!e.target.closest(".device-picker")) closeDeviceMenu();
@@ -528,12 +529,13 @@ function showMap(dark) {
     creditData(true);
     if (mapLayer) map.removeLayer(mapLayer);
     show("map-message", false);
-    const layer = L.maplibreGL({ style: dark ? MAP_STYLES.dark : MAP_STYLES.light });
+    const layer = L.maplibreGL(dark ? { style: MAP_STYLES.dark, className: "dark-map" } : { style: MAP_STYLES.light });
     try {
         layer.addTo(map);
     } catch (e) {
         console.warn(e);
         map.off(layer.getEvents(), layer);
+        layer.getContainer()?.remove();
         mapLayer = null;
         return showMapMessage("This computer cannot draw the map. You can still search, use saved places and type coordinates.");
     }
@@ -664,11 +666,26 @@ function toggleTeleport() {
 
 async function pasteCoords() {
     let text;
-    try { text = await navigator.clipboard.readText(); } catch (e) { throw new Error("The app may not read the clipboard"); }
-    const place = placeIn(text);
+    try { text = await navigator.clipboard.readText(); } catch (e) {
+        if ((await request("POST", "/api/paste")).pastes) return; // the app's own window on a Mac, and then onPaste hears of it
+        throw new Error("The browser does not let the app read the clipboard. Press \u2318V, or Ctrl+V on Windows.");
+    }
+    usePasted(placeIn(text));
+}
+
+function usePasted(place) {
     map.flyTo([place.lat, place.lon], 15, { duration: 1 });
     pick(place.lat, place.lon);
     toast("Pasted " + short(place));
+}
+
+/** Pasting with the keys does what the button does. In a field they paste as always, only a whole place in one of the two boxes fills both. */
+function onPaste(e) {
+    if (document.querySelector("dialog[open]")) return;
+    const inBoxes = placeBoxes().includes(e.target), text = e.clipboardData.getData("text/plain");
+    if (inBoxes ? !isNaN(text) : fieldAt(e.target)) return;
+    e.preventDefault();
+    attempt(() => usePasted(placeIn(text)));
 }
 
 /** The place in a map link or in one pair of coordinates, with nothing around it. Never a guess, because the phone may be sent there. */
@@ -1401,6 +1418,7 @@ function setUpDialogs() {
         dialog.querySelector(".dialog-close").addEventListener("click", () => dialog.close());
         dialog.addEventListener("click", e => { if (e.target === dialog) dialog.close(); });
     });
+    document.querySelectorAll("dialog").forEach(d => d.addEventListener("close", drawConnection)); // what came meanwhile is told now
     if (!localStorage.getItem("ob_done")) openDialog("onboarding");
 }
 

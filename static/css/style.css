@@ -678,6 +678,8 @@ button.saved-pick { cursor: pointer; }
 #map-message .btn { flex: none; padding: 7px 16px; }
 
 .leaflet-container { background: var(--bg); }
+/* The dark map as it comes has street names of 2.3:1. */
+.dark-map { filter: brightness(2); }
 .leaflet-control-zoom { display: none; }
 
 .leaflet-control-attribution {
@@ -692,7 +694,7 @@ button.saved-pick { cursor: pointer; }
 
 /* ── Map controls ────────────────────────────────── */
 
-/* Left of the right-hand panels, which reach the bottom of a small window. */
+/* Left of the right-hand panel, which reaches the bottom of a small window. */
 #map-controls {
     position: fixed; bottom: 50px; right: 276px;
     z-index: 800;
@@ -1104,15 +1106,13 @@ kbd {
 /* ── Loading button state ────────────────────────── */
 
 .btn-loading {
-    position: relative;
     pointer-events: none;
     opacity: 0.7;
 }
 .btn-loading::after {
     content: '';
-    position: absolute; right: 8px; top: 50%;
     width: 10px; height: 10px;
-    margin-top: -5px;
+    flex-shrink: 0;
     border: 2px solid transparent;
     border-top-color: currentColor;
     border-radius: 50%;
@@ -1162,8 +1162,6 @@ body.light {
 }
 
 body.light #topbar { background: rgba(240, 242, 245, 0.92); }
-body.light .leaflet-container { background: var(--bg); }
-body.light .ob-instr-num { color: var(--accent); }
 body.light .neon-marker-dot {
     background: #7C3AED;
     box-shadow: 0 0 16px rgba(124, 58, 237, 0.4), 0 0 32px rgba(124, 58, 237, 0.15);

@@ -1,3 +1,4 @@
+import asyncio
 import contextlib
 import http.server
 import io
@@ -13,6 +14,7 @@ import psutil
 import pytest
 from typer.testing import CliRunner
 
+import device_manager
 import tunnel_service
 from errors import TunnelError
 
@@ -29,6 +31,7 @@ def tunnel(monkeypatch):
             asked.append(self.path)
             self.send_response(200)
             self.end_headers()
+            self.wfile.write(b"{}")
 
         def log_message(self, *args):
             pass
@@ -63,6 +66,35 @@ def test_the_tunnel_has_somewhere_to_write_without_a_console(monkeypatch):
     monkeypatch.setattr(sys, "stderr", None)
     tunnel_service.run_tunneld_directly()
     assert all(isinstance(stream, io.TextIOBase) for stream in seen)
+
+
+def test_everything_that_talks_to_the_phone_runs_on_the_loop_the_library_needs(monkeypatch):
+    """On Windows, Python's usual one hears no iPhone over Wi-Fi and can swallow what one answers."""
+    from pymobiledevice3.cli import remote
+
+    seen = []
+    monkeypatch.setattr(remote, "cli", lambda **kw: seen.append(asyncio.new_event_loop()))
+    usual = asyncio.get_event_loop_policy()
+    try:
+        tunnel_service.run_tunneld_directly()
+    finally:
+        asyncio.set_event_loop_policy(usual)
+    seen.append(device_manager.AsyncBridge().loop)
+    assert all(isinstance(loop, asyncio.SelectorEventLoop) for loop in seen)
+    seen[0].close()
+
+
+def test_the_tunnel_is_never_asked_through_a_proxy(tunnel, monkeypatch):
+    """The person's proxy stands elsewhere, where this computer's own address is another computer."""
+    with socket.socket() as nobody:
+        nobody.bind(("127.0.0.1", 0))
+        for name in ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+            monkeypatch.setenv(name, f"http://127.0.0.1:{nobody.getsockname()[1]}")
+        for name in ("NO_PROXY", "no_proxy"):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setattr(tunnel_service, "TUNNELD_URL", tunnel.address)
+        assert tunnel_service.is_tunneld_running()
+        assert device_manager.DeviceManager._list_tunnels() == []
 
 
 @pytest.mark.skipif(tunnel_service.IS_WINDOWS, reason="macOS only")

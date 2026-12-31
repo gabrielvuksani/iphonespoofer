@@ -26,3 +26,28 @@ jobs:
           cache: pip
       - run: pip install -r requirements.txt pytest
       - run: python -m pytest -q
+
+  build:
+    strategy:
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - if: runner.os == 'macOS'
+        run: PYTHON="$(command -v python3.13)" ./build.sh
+      - if: runner.os == 'Windows'
+        shell: cmd
+        run: build_windows.bat < NUL
+      - run: pip install -r requirements.txt
+      - run: python tests/built_app.py
+      - uses: actions/upload-artifact@v7
+        with:
+          name: iPhone-Spoofer-${{ runner.os }}
+          path: |
+            dist/*.dmg
+            dist/iPhone Spoofer/
+          retention-days: 7

@@ -26,6 +26,7 @@ DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 app = Flask(__name__)
 connection = Connection()
 save_file = None    # set by the app's own window: asks where to save, and says whether it did
+paste = None        # set by the app's own window on a Mac, where the page may not read the clipboard: does what Cmd+V does
 
 
 @app.before_request
@@ -334,6 +335,13 @@ def api_gpx_export():
     return app.response_class(content, mimetype="application/gpx+xml")
 
 
+@app.route("/api/paste", methods=["POST"])
+def api_paste():
+    if paste:
+        paste()
+    return jsonify({"pastes": bool(paste)})
+
+
 # ── Saved things, which need no phone ──────────────────────────
 
 @app.route("/api/saved")
@@ -571,8 +579,11 @@ def open_server():
     except OSError:
         pass
     try:
-        return make_server("127.0.0.1", PORT, app, threaded=True)
-    except (OSError, SystemExit):  # the library exits when it cannot have the port
+        # Taken here, because the library would look up this computer's name, and macOS asks people about that:
+        # "Allow iPhone Spoofer to find devices on local networks?"
+        with socket.create_server(("127.0.0.1", PORT), backlog=128) as taken:
+            return make_server("127.0.0.1", PORT, app, threaded=True, fd=taken.fileno())
+    except OSError:
         return None
 
 

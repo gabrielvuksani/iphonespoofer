@@ -172,17 +172,12 @@ mkdir -p "$DMG_STAGING"
 cp -R "$APP_DIR" "$DMG_STAGING/"
 ln -s /Applications "$DMG_STAGING/Applications"
 
-# Create compressed DMG directly from staging directory
-rm -f "$DMG_FINAL"
-hdiutil create \
-    -volname "$APP_NAME" \
-    -srcfolder "$DMG_STAGING" \
-    -ov \
-    -format UDZO \
-    "$DMG_FINAL" \
-    -quiet
-
+# Packed in a second step. In one step, newer versions of macOS make it nearly twice as large.
+DMG_PLAIN="$DIST_DIR/plain.dmg"
+hdiutil create -volname "$APP_NAME" -srcfolder "$DMG_STAGING" -ov -format UDRO "$DMG_PLAIN" -quiet
 rm -rf "$DMG_STAGING"
+hdiutil convert "$DMG_PLAIN" -ov -format ULMO -o "$DMG_FINAL" -quiet
+rm "$DMG_PLAIN"
 
 APP_SIZE=$(du -sh "$APP_DIR" | cut -f1)
 DMG_SIZE=$(du -sh "$DMG_FINAL" | cut -f1)

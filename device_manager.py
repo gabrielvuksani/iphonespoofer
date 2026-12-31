@@ -19,6 +19,13 @@ from errors import NoPhone, PhoneError, TunnelError
 FAILED_LOOKS_ALLOWED = 2    # in a row, before a silent tunnel counts as gone
 NO_LIST = (http_requests.RequestException, ValueError, KeyError, TypeError, AttributeError)     # no answer, or one from another program
 
+NOT_FOUND = ("No iPhone found. Plug it in, unlock it, tap Trust, and check that "
+             "Developer Mode is on in Settings > Privacy & Security.")
+NOT_FOUND_BY_WIFI = ("No iPhone found. Wi-Fi has to be switched on once: plug the iPhone in, pick it in "
+                     + ("iTunes and turn on \u201cSync with this iPhone over Wi-Fi\u201d." if tunnel_service.IS_WINDOWS
+                        else "Finder and turn on \u201cShow this iPhone when on Wi-Fi\u201d.")
+                     + " Then keep it unlocked and on the same Wi-Fi as this computer.")
+
 
 def connection_type(interface):
     """USB or WiFi, or None when the tunnel's name for the connection does not say. A plain address can be either."""
@@ -33,7 +40,7 @@ class AsyncBridge:
     """Persistent asyncio event loop in a background thread."""
 
     def __init__(self):
-        self.loop = asyncio.new_event_loop()
+        self.loop = asyncio.SelectorEventLoop()     # the usual one on Windows can swallow what the phone answers
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
 
@@ -87,7 +94,7 @@ class DeviceManager:
     @staticmethod
     def _list_tunnels(timeout=3):
         """Every way the tunnel can reach a phone right now, as {udid, type, address, port}."""
-        data = http_requests.get(tunnel_service.TUNNELD_URL, timeout=timeout).json()
+        data = tunnel_service.ask_tunnel(timeout).json()
         return [
             {
                 "udid": udid,
@@ -128,10 +135,7 @@ class DeviceManager:
             print(f"  [{attempt + 1}/{retries}] No iPhone found yet")
         if others:
             raise NoPhone("The iPhone you were using is not here. To use another one, pick it from the menu at the top right.")
-        raise NoPhone(
-            "No iPhone found. Plug it in, unlock it, tap Trust, and check that "
-            "Developer Mode is on in Settings > Privacy & Security."
-        )
+        raise NoPhone(NOT_FOUND_BY_WIFI if prefer_wifi else NOT_FOUND)
 
     def get_all_devices(self):
         """Each phone once, with the ways it can be reached as far as they are known. Only for the menu: what the app does

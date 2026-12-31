@@ -40,6 +40,13 @@ def save_file(window, name, content):
     return True
 
 
+def paste():
+    """What Cmd+V does. The page hears of it as if the keys were pressed."""
+    import AppKit
+    from PyObjCTools import AppHelper
+    AppHelper.callAfter(AppKit.NSApp.sendAction_to_from_, "paste:", None, None)
+
+
 def show_window():
     import webview
     window = webview.create_window(
@@ -54,6 +61,7 @@ def show_window():
     # Quitting from the Mac menu ends the program without coming back here, so clean up as the window closes.
     window.events.closing += app.connection.close
     app.save_file = lambda name, content: save_file(window, name, content)
+    app.paste = paste if sys.platform == "darwin" else None
     run_window()
 
 
@@ -89,7 +97,7 @@ def main():
             show_window()
         except Exception as e:
             print(f"[!] No window: {e!r}")
-            app.save_file = None
+            app.save_file = app.paste = None
             show_browser()
     except KeyboardInterrupt:
         pass
