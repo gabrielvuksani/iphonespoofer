@@ -39,7 +39,7 @@ STOP_TIME = 10      # seconds the tunnel gets to stop by itself
 LOOK_EVERY = 0.5    # seconds between two looks at the app it belongs to
 
 _prompt = None      # the password prompt on a Mac, while it is open and after
-_attempt = None
+_attempt = None     # the last one, which can be over
 _attempt_lock = threading.Lock()
 
 
@@ -77,6 +77,7 @@ def _start_macos(exe, args):
         return _prompt.wait(PROMPT_TIME) == 0
     except subprocess.TimeoutExpired:
         _prompt.kill()
+        _prompt.wait()
         return False
 
 
@@ -92,21 +93,20 @@ def _start_windows(exe, args, shell_execute=None):
 def ensure_tunnel():
     """Start the tunnel if none is running. Requests at the same time share one password prompt and its answer."""
     global _attempt
-    if is_tunneld_running():
-        return
     with _attempt_lock:
-        mine = _attempt is None
+        # One that has its answer is over, also while the others are only just hearing it.
+        mine = _attempt is None or _attempt.done()
         if mine:
             _attempt = Future()
         attempt = _attempt
     if mine:
         try:
-            _start()
+            # Asked only here. An answer from before somebody else's attempt could be out of date by now.
+            if not is_tunneld_running():
+                _start()
             attempt.set_result(None)
-        except Exception as e:
+        except BaseException as e:      # whatever it was, nobody is left waiting
             attempt.set_exception(e)
-        finally:
-            _attempt = None
     attempt.result()
 
 

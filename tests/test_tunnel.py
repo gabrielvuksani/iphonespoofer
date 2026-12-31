@@ -108,6 +108,32 @@ def test_two_requests_at_once_ask_for_one_password(tunnel, monkeypatch):
     assert prompts == [1]
 
 
+def test_someone_who_looked_just_before_it_started_gets_no_second_prompt(monkeypatch):
+    prompts, running, asked, over = [], threading.Event(), threading.Event(), threading.Event()
+
+    def look():
+        seen = running.is_set()
+        if threading.current_thread() is late and not seen:
+            asked.set()
+            over.wait(2)        # what it saw is old by the time it goes on
+        return seen
+
+    def prompt():
+        prompts.append(1)
+        late.start()
+        asked.wait(0.3)
+        running.set()
+        return True
+
+    late = threading.Thread(target=tunnel_service.ensure_tunnel)
+    monkeypatch.setattr(tunnel_service, "is_tunneld_running", look)
+    monkeypatch.setattr(tunnel_service, "start_tunneld_with_admin", prompt)
+    tunnel_service.ensure_tunnel()
+    over.set()
+    late.join(5)
+    assert prompts == [1] and not late.is_alive()
+
+
 def test_a_refused_prompt_is_refused_for_everyone_waiting(monkeypatch):
     prompts, errors = [], []
 
@@ -131,6 +157,44 @@ def test_a_refused_prompt_is_refused_for_everyone_waiting(monkeypatch):
     ask()
     first.join(5)
     assert prompts == [1] and len(errors) == 2
+
+
+def test_trying_again_right_after_a_refusal_asks_again(monkeypatch):
+    prompts, errors = [], []
+
+    def prompt():
+        prompts.append(1)
+        if len(prompts) == 1:       # as soon as the others hear the answer, one of them tries again
+            tunnel_service._attempt.add_done_callback(lambda _: ask())
+        return False
+
+    def ask():
+        with pytest.raises(TunnelError) as e:
+            tunnel_service.ensure_tunnel()
+        errors.append(e.value)
+
+    monkeypatch.setattr(tunnel_service, "start_tunneld_with_admin", prompt)
+    ask()
+    assert prompts == [1, 1] and errors[0] is not errors[1]
+
+
+def test_nobody_waits_for_an_attempt_that_was_broken_off(monkeypatch):
+    def prompt():
+        if threading.current_thread() is not other:
+            other.start()
+            time.sleep(0.1)
+        raise SystemExit
+
+    def ask():
+        with contextlib.suppress(SystemExit):
+            tunnel_service.ensure_tunnel()
+
+    other = threading.Thread(target=ask, daemon=True)
+    monkeypatch.setattr(tunnel_service, "start_tunneld_with_admin", prompt)
+    with pytest.raises(SystemExit):
+        tunnel_service.ensure_tunnel()
+    other.join(5)
+    assert not other.is_alive()
 
 
 def test_quitting_leaves_someone_elses_tunnel_alone(tunnel, monkeypatch):
