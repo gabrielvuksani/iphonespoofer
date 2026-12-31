@@ -997,6 +997,18 @@ def test_the_page_can_have_the_macs_window_paste(client, monkeypatch):
     assert client.post("/api/paste").json == {"pastes": True} and pasted == [1]
 
 
+def test_starting_looks_up_no_name(free_port, monkeypatch):
+    """macOS takes that for a search of the network, and asks the person whether the app may do it."""
+    for name in ("getfqdn", "gethostbyaddr", "gethostname"):
+        monkeypatch.setattr(app.socket, name, lambda *args: pytest.fail("looked up a name"))
+    server = app.open_server()
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    assert requests.get(f"http://127.0.0.1:{free_port}/api/status", timeout=5).status_code == 200
+    assert app.open_server() is None, "the port is taken"
+    server.shutdown()
+    server.server_close()
+
+
 def test_a_busy_port_shows_a_message_and_starts_nothing(free_port, window, monkeypatch):
     monkeypatch.setattr(app, "start_background", lambda: pytest.fail("started anyway"))
     busy = app.open_server()

@@ -579,8 +579,11 @@ def open_server():
     except OSError:
         pass
     try:
-        return make_server("127.0.0.1", PORT, app, threaded=True)
-    except (OSError, SystemExit):  # the library exits when it cannot have the port
+        # Taken here, because the library would look up this computer's name, and macOS asks people about that:
+        # "Allow iPhone Spoofer to find devices on local networks?"
+        with socket.create_server(("127.0.0.1", PORT), backlog=128) as taken:
+            return make_server("127.0.0.1", PORT, app, threaded=True, fd=taken.fileno())
+    except OSError:
         return None
 
 
