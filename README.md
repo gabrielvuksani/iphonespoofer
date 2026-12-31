@@ -89,7 +89,7 @@ The app talks to a few free services. [OpenFreeMap](https://openfreemap.org) dra
 
 ## Work on it
 
-You need Python 3.10 or newer. Wi-Fi connections need 3.13 or newer.
+You need Python 3.10 or newer. Wi-Fi connections need 3.13 or newer. To build the Windows app, use 3.13 or 3.14: from 3.15 on the build leaves out a file.
 
 ```bash
 sudo ./start.sh           # Mac
