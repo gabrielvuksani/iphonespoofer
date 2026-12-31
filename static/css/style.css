@@ -1104,15 +1104,13 @@ kbd {
 /* ── Loading button state ────────────────────────── */
 
 .btn-loading {
-    position: relative;
     pointer-events: none;
     opacity: 0.7;
 }
 .btn-loading::after {
     content: '';
-    position: absolute; right: 8px; top: 50%;
     width: 10px; height: 10px;
-    margin-top: -5px;
+    flex-shrink: 0;
     border: 2px solid transparent;
     border-top-color: currentColor;
     border-radius: 50%;
