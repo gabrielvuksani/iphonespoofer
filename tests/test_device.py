@@ -59,6 +59,8 @@ def test_says_so_when_the_phone_is_not_there(link):
     link.seen = {}
     with pytest.raises(NoPhone, match="Plug it in"):
         link.connect(retries=1)
+    with pytest.raises(NoPhone, match="iPhone (when on|over) Wi-Fi"):     # what has to be switched on for that first
+        link.connect(wifi=True, retries=1)
 
 
 def test_notices_an_unplugged_phone_without_moving_it(link):
@@ -903,7 +905,7 @@ def test_a_password_refused_at_the_start_is_shown(link, monkeypatch):
 ])
 def test_the_connection_is_only_named_when_it_is_known(monkeypatch, name, expected):
     listed = {"mine": [{"interface": name, "tunnel-address": "fd00::1", "tunnel-port": 1}]}
-    monkeypatch.setattr(device_manager.http_requests, "get", lambda *a, **kw: types.SimpleNamespace(json=lambda: listed))
+    monkeypatch.setattr(tunnel_service, "ask_tunnel", lambda timeout: types.SimpleNamespace(json=lambda: listed))
     assert device_manager.DeviceManager._list_tunnels()[0]["type"] == expected
 
 
@@ -914,7 +916,7 @@ def test_the_connection_is_only_named_when_it_is_known(monkeypatch, name, expect
 def test_the_tunnel_of_another_program_counts_as_none(monkeypatch, answer):
     """It can sit on the same port and answer in any shape. The app goes on looking."""
     monkeypatch.setattr(tunnel_service, "ensure_tunnel", lambda: None)
-    monkeypatch.setattr(device_manager.http_requests, "get", lambda *a, **kw: types.SimpleNamespace(json=lambda: answer))
+    monkeypatch.setattr(tunnel_service, "ask_tunnel", lambda timeout: types.SimpleNamespace(json=lambda: answer))
     c = Connection()
     for _ in range(4):
         c.check()

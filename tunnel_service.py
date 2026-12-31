@@ -8,6 +8,7 @@ The app cannot end something that has more rights than it has itself. So the tun
 which app it belongs to, and ends itself when that app is gone, also after a crash.
 """
 
+import asyncio
 import os
 import platform
 import shlex
@@ -16,6 +17,7 @@ import subprocess
 import sys
 import threading
 import time
+import warnings
 from concurrent.futures import Future
 from contextlib import contextmanager
 from urllib.parse import urlsplit
@@ -43,9 +45,16 @@ _attempt = None     # the last one, which can be over
 _attempt_lock = threading.Lock()
 
 
+def ask_tunnel(timeout):
+    """What the tunnel answers. It is on this computer, so this never goes through a proxy the person has set up."""
+    with http_requests.Session() as session:
+        session.trust_env = False
+        return session.get(TUNNELD_URL, timeout=timeout)
+
+
 def is_tunneld_running():
     try:
-        return http_requests.get(TUNNELD_URL, timeout=2).status_code == 200
+        return ask_tunnel(timeout=2).status_code == 200
     except http_requests.RequestException:
         return False
 
@@ -165,6 +174,11 @@ def run_tunneld_directly():
     # A Windows app has no console, and the tunnel's server needs somewhere to write.
     sys.stdout = sys.stdout or open(os.devnull, "w", encoding="utf-8")
     sys.stderr = sys.stderr or open(os.devnull, "w", encoding="utf-8")
+    if IS_WINDOWS:
+        # The library asks for this when it starts by itself. With the usual one, it finds no iPhone over Wi-Fi there.
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
     from pymobiledevice3.cli.remote import cli
     with _only_for_this_computer():
         cli(args=["tunneld"], standalone_mode=False)

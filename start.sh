@@ -66,7 +66,9 @@ fi
 
 # ── Tunnel ───────────────────────────────────────────────
 echo ""
-if curl -s "$TUNNEL_URL" &>/dev/null; then
+# It is on this computer, so no proxy is asked.
+asks_tunnel() { curl -sf --noproxy '*' "$TUNNEL_URL" &>/dev/null; }
+if asks_tunnel; then
     echo "[+] Tunnel running"
 else
     echo "[*] Starting tunnel..."
@@ -75,10 +77,10 @@ else
     TUNNELD_PID=$!
     for _ in $(seq 1 30); do
         kill -0 "$TUNNELD_PID" 2>/dev/null || { cat "$TUNNEL_LOG" >&2; stop "The tunnel stopped. The reason is above."; }
-        curl -s "$TUNNEL_URL" &>/dev/null && break
+        asks_tunnel && break
         sleep 1
     done
-    curl -s "$TUNNEL_URL" &>/dev/null || stop "The tunnel did not start in 30 seconds. See $TUNNEL_LOG."
+    asks_tunnel || stop "The tunnel did not start in 30 seconds. See $TUNNEL_LOG."
     echo "[+] Tunnel ready"
 fi
 
