@@ -69,6 +69,7 @@ echo       This takes 3-5 minutes...
     --add-data "static;static" ^
     --collect-all pymobiledevice3 ^
     --recursive-copy-metadata pymobiledevice3 ^
+    --collect-all pytun_pmd3 ^
     --collect-all webview ^
     --hidden-import pymobiledevice3.cli.remote ^
     --hidden-import pymobiledevice3.remote.tunnel_service ^
@@ -82,6 +83,14 @@ if errorlevel 1 (
 )
 if not exist "dist\%APP_NAME%\%APP_NAME%.exe" (
     echo [!] The build made no app.
+    pause
+    exit /b 1
+)
+
+:: The tunnel makes a network adapter with this file, and nothing tells PyInstaller about it.
+dir /s /b "dist\%APP_NAME%\wintun.dll" >nul 2>&1
+if errorlevel 1 (
+    echo [!] The built app has no wintun.dll, so it could never connect to an iPhone.
     pause
     exit /b 1
 )
