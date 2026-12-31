@@ -194,10 +194,8 @@ body {
 }
 .search-item-icon svg { color: var(--accent); }
 
-.search-item-text {
-    overflow: hidden; text-overflow: ellipsis;
-    white-space: nowrap; font-size: 12px;
-}
+/* All of an address, because the town at its end tells two places apart. */
+.search-item-text { min-width: 0; overflow-wrap: anywhere; font-size: 12px; }
 
 /* ── HUD Panels ─────────────────────────────────── */
 
