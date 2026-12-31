@@ -535,6 +535,7 @@ function showMap(dark) {
     } catch (e) {
         console.warn(e);
         map.off(layer.getEvents(), layer);
+        layer.getContainer()?.remove();
         mapLayer = null;
         return showMapMessage("This computer cannot draw the map. You can still search, use saved places and type coordinates.");
     }
